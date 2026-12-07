@@ -5,8 +5,10 @@ import {loadDemoSession,saveDemoSession,clearDemoSession} from './session';
 import {State,command,visible} from './domain';import {seed} from './seed';
 import {createPushClient} from './push';
 import type {HistoryPage,HistoryTable} from './history';
+import {validateExamPhoto,type PhotoUpload,type ExamAttachment} from './exam-photo';
 const env={env:import.meta.env};export const live=!!env.env.VITE_FIREBASE_PROJECT_ID;
 let demo=seed();export let currentUid='';
+const demoExamPhotos=new Map<string,{uid:string;examId:string;photo:PhotoUpload}>();
 const demoListeners=new Set<()=>void>();
 function setDemoUser(uid:string,remember:boolean){saveDemoSession(uid,remember);currentUid=uid;demoListeners.forEach(f=>f());}
 const app=live?initializeApp({apiKey:env.env.VITE_FIREBASE_API_KEY,authDomain:env.env.VITE_FIREBASE_AUTH_DOMAIN,projectId:env.env.VITE_FIREBASE_PROJECT_ID,appId:env.env.VITE_FIREBASE_APP_ID,storageBucket:env.env.VITE_FIREBASE_STORAGE_BUCKET,messagingSenderId:env.env.VITE_FIREBASE_MESSAGING_SENDER_ID}):null;
@@ -32,7 +34,48 @@ async function invoke<T=any>(name:string,data:object):Promise<{data:T}>{
 }
 export async function login(id:string,pw:string,google=false,remember=false){if(auth){if(auth.currentUser)await push.cleanup().catch(()=>{});await setPersistence(auth,remember?browserLocalPersistence:inMemoryPersistence);const r=google?await signInWithPopup(auth,new GoogleAuthProvider()):await signInWithEmailAndPassword(auth,id,pw);currentUid=r.user.uid;}else setDemoUser(id,remember);return refresh();}
 export async function refresh():Promise<State>{if(fn){const r=await invoke<State&{pushConfig?:{enabled:boolean;vapidKey:string}}>('portal',{classId,action:'readState',clientVersion:2});const state=r.data;push.configure(state.pushConfig||{enabled:false,vapidKey:''});const member=state.members.find(member=>member.id===auth?.currentUser?.uid);void push.sync(Boolean(member?.active)&&member?.notifications?.enabled!==false);return state;}return visible(demo,currentUid);}
-export async function send(action:string,p:Record<string,any>,key=crypto.randomUUID()){if(!navigator.onLine)throw Error('오프라인에서는 제출할 수 없습니다.');if(fn)await invoke('portal',{classId,action,p,key});else{const next=structuredClone(demo);command(next,currentUid,action,p,key);demo=next;}if(action==='preferences'&&p.enabled===false)await push.disableAll().catch(()=>{});return refresh();}
+export async function send(action:string,p:Record<string,any>,key=crypto.randomUUID()){
+ if(!navigator.onLine)throw Error('오프라인에서는 제출할 수 없습니다.');
+ if(fn)await invoke('portal',{classId,action,p,key});
+ else{
+  const source=demo,actor=currentUid,next=structuredClone(source);let payload=p,attachment:ExamAttachment|undefined;
+  if(action==='exam'){
+   if(p.attachment!==undefined)throw Error('사진은 파일 선택으로 첨부해 주세요.');
+   const {photoUpload,...fields}=p;payload=fields;
+   if(photoUpload!==undefined){
+    validateExamPhoto(photoUpload);
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([actor,key,photoUpload])));
+    const id=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+    attachment={id,name:photoUpload.name,contentType:photoUpload.contentType,size:photoUpload.size};payload={...fields,attachment};
+   }
+  }
+  if(currentUid!==actor||demo!==source)throw Error('로그인 상태나 신청 기록이 바뀌었습니다. 새로고침한 뒤 다시 시도해 주세요.');
+  const previousAttachment=action==='exam'&&p.id?source.exams.find(exam=>exam.id===p.id)?.attachment?.id:undefined;
+  command(next,actor,action,payload,key);
+  if(attachment){
+   const exam=next.exams.find(exam=>exam.uid===actor&&exam.attachment?.id===attachment.id);
+   if(!exam)throw Error('사진을 연결할 신청을 찾지 못했습니다.');
+   demoExamPhotos.set(attachment.id,{uid:actor,examId:exam.id,photo:structuredClone(p.photoUpload)});
+   if(previousAttachment&&previousAttachment!==attachment.id)demoExamPhotos.delete(previousAttachment);
+  }
+  demo=next;
+ }
+ if(action==='preferences'&&p.enabled===false)await push.disableAll().catch(()=>{});return refresh();
+}
+
+/** Photos are fetched explicitly with the current session, never as public URLs. */
+export async function getExamPhoto(examId:string,expectedAttachmentId?:string):Promise<PhotoUpload>{
+ const requestingUid=currentUid;if(!requestingUid)throw Error('로그인이 필요합니다.');
+ let photo:PhotoUpload;
+ if(fn){const response=await invoke<PhotoUpload>('portal',{classId,action:'readExamPhoto',p:{examId,...(expectedAttachmentId?{expectedAttachmentId}:{})}});photo=response.data;}
+ else{
+  const state=visible(demo,requestingUid),exam=state.exams.find(exam=>exam.id===examId),saved=exam?.attachment?demoExamPhotos.get(exam.attachment.id):undefined;
+  if(!exam||!saved||saved.examId!==exam.id||saved.uid!==exam.uid||expectedAttachmentId&&exam.attachment?.id!==expectedAttachmentId)throw Error('사진을 불러올 수 없습니다.');
+  photo=structuredClone(saved.photo);
+ }
+ if(currentUid!==requestingUid)throw Error('로그인 상태가 바뀌었습니다. 다시 시도해 주세요.');
+ validateExamPhoto(photo);return photo;
+}
 export async function logout(){await push.cleanup().catch(()=>{});if(auth)await signOut(auth);clearDemoSession();currentUid='';demoListeners.forEach(f=>f());}
 
 export async function loginStudent(studentNo:string,pin:string,remember=false):Promise<State>{

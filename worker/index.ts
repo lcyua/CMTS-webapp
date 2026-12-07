@@ -4,9 +4,10 @@ import {loginStudentNumbers} from '../src/login-options';
 import {nextAttempt,RateLimitError} from '../src/login-rate';
 import {accessToken,ServiceAccount,signingKey,Store,UpstreamError} from './store';
 import {digest,pinPassword} from './credentials';
-import {StateRepository,CommandRateLimitError,type HistoryTable} from './state-repository';
+import {StateRepository,CommandRateLimitError,type HistoryTable,type ExecuteOptions} from './state-repository';
 import {updatePushDevice,preparePushWrites,pushControlPath,dispatchPush} from './push';
 import {sendOwnPushTest,PushTestError} from './push-test';
+import {submitExam,readExamPhoto} from './exam-attachments';
 interface Env {FIREBASE_PROJECT_ID:string;CLASS_ID:string;ALLOWED_ORIGINS:string;FIREBASE_WEB_API_KEY:string;FIREBASE_SERVICE_ACCOUNT:string;STUDENT_PIN_PEPPER:string;PUSH_ENABLED?:string;WEB_PUSH_VAPID_PUBLIC_KEY?:string}
 function clientPushConfig(env:Env){const key=env.WEB_PUSH_VAPID_PUBLIC_KEY||'';const enabled=env.PUSH_ENABLED==='true'&&/^[A-Za-z0-9_-]{87}$/.test(key);return {enabled,vapidKey:enabled?key:'',defaultReceiving:true};}
 class HttpError extends Error {constructor(readonly status:number,message:string){super(message);}}
@@ -30,7 +31,8 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
   const route=new URL(req.url).pathname;if(!['/portal','/studentLogin','/studentLoginOptions','/pushDevice'].includes(route))throw new HttpError(404,'Not found');
   // Bound streamed bodies too, even when Content-Length is missing or false.
   const reader=req.body?.getReader();let size=0;const chunks:Uint8Array[]=[];
-  if(reader)while(true){const part=await reader.read();if(part.done)break;size+=part.value.length;if(size>65536){await reader.cancel();throw new HttpError(413,'입력이 너무 큽니다.');}chunks.push(part.value);}
+  const bodyLimit=route==='/portal'?440*1024:65536;
+  if(reader)while(true){const part=await reader.read();if(part.done)break;size+=part.value.length;if(size>bodyLimit){await reader.cancel();throw new HttpError(413,'입력이 너무 큽니다. 사진 크기를 줄인 뒤 다시 시도해 주세요.');}chunks.push(part.value);}
   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
   let data:any;try{data=JSON.parse(new TextDecoder().decode(bytes));}catch{throw new HttpError(400,'요청 입력을 확인하세요.');}if(!data||typeof data!=='object'||Array.isArray(data))throw new HttpError(400,'요청 입력을 확인하세요.');if(data.classId!==env.CLASS_ID)throw new HttpError(403,'학급 접근 권한이 없습니다.');
   const sa=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT) as ServiceAccount;if(sa.project_id!==env.FIREBASE_PROJECT_ID)throw Error('Server project mismatch');
@@ -87,10 +89,17 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
    if(!p||typeof p!=='object'||Array.isArray(p)||typeof p.table!=='string'||(p.cursor!==undefined&&typeof p.cursor!=='string')||(p.limit!==undefined&&typeof p.limit!=='number'))throw new HttpError(400,'기록 조회 입력을 확인하세요.');
    return json(await repository.listHistory(uid,p.table as HistoryTable,p.cursor,p.limit??25));
   }
+  if(action==='readExamPhoto'){
+   stage='readExamPhoto';
+   if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(field=>!['examId','expectedAttachmentId'].includes(field)))throw new HttpError(400,'사진 조회 입력을 확인하세요.');
+   return json(await readExamPhoto(repository,uid,p.examId,p.expectedAttachmentId));
+  }
   if(typeof key!=='string'||!/^[-a-zA-Z0-9_]{1,120}$/.test(key)||!p||typeof p!=='object'||Array.isArray(p))throw new HttpError(400,'요청 입력을 확인하세요.');
   const pushEnabled=clientPushConfig(env).enabled;
   stage='command';
-  await repository.execute(uid,action,p,key,Date.now(),pushEnabled?{extraPaths:[pushControlPath(env.CLASS_ID)],plan:async({before,after,docs,now,writeCapacity})=>preparePushWrites(store,env.CLASS_ID,new Set(before.inbox.map(n=>n.id)),after,docs.get(pushControlPath(env.CLASS_ID))||null,now,writeCapacity)}:{});
+  const options:ExecuteOptions=pushEnabled?{extraPaths:[pushControlPath(env.CLASS_ID)],plan:async({before,after,docs,now,writeCapacity})=>preparePushWrites(store,env.CLASS_ID,new Set(before.inbox.map(n=>n.id)),after,docs.get(pushControlPath(env.CLASS_ID))||null,now,writeCapacity)}:{};
+  if(action==='exam')await submitExam(repository,uid,p,key,Date.now(),options);
+  else await repository.execute(uid,action,p,key,Date.now(),options);
   return json({ok:true});
  }catch(e){const status=e instanceof HttpError||e instanceof PushTestError?e.status:e instanceof CommandRateLimitError?429:e instanceof UpstreamError||e instanceof TypeError?503:400;if(status>=500)console.error('request_failed',{stage,type:e instanceof TypeError?'TypeError':e instanceof UpstreamError?'UpstreamError':'ServerError',...(e instanceof UpstreamError?{upstreamStatus:e.upstreamStatus,upstreamCode:typeof e.upstreamCode==='string'&&/^[A-Z_]{1,40}$/.test(e.upstreamCode)?e.upstreamCode:undefined}:{})});return json({error:e instanceof PushTestError?e.message:status>=500?'서버 연결을 확인한 뒤 다시 시도하세요.':e instanceof Error?e.message:'처리 실패',...(e instanceof PushTestError?{code:e.code}:{})},status);}
 },async scheduled(_event:unknown,env:Env,ctx:{waitUntil(promise:Promise<unknown>):void}){

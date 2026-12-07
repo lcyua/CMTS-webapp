@@ -35,6 +35,10 @@ export function validateState(value:unknown):asserts value is State{
  if(!members.length||!members.some(m=>m.role==='teacher'&&m.active===true)||members.some(m=>!['teacher','student'].includes(String(m.role))||typeof m.active!=='boolean'||(m.role==='student'&&!/^\d{1,30}$/.test(String(m.studentNo||'')))))throw Error('학급 계정 구조가 올바르지 않습니다.');
 }
 function checksum(value:Omit<Snapshot,'sha256'>){return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
+/** Version 1 has no attachment bytes; refusing it avoids a falsely complete backup. */
+function requirePhotoFreeSnapshot(state:State){
+ if(state.exams.some(exam=>Object.hasOwn(exam,'attachment')))throw Error('수험표 사진이 포함된 백업 형식을 아직 지원하지 않아 중단했습니다. 사진 첨부를 지원하는 백업·복구가 준비될 때까지 엑셀·사진 ZIP을 별도로 보관해 주세요.');
+}
 function validateReceipts(value:unknown):asserts value is Receipt[]{
  if(!Array.isArray(value))throw Error('요청 영수증 목록을 확인하세요.');
  const ids=new Set<string>();
@@ -116,6 +120,7 @@ export async function restoreSnapshot(db:any,snapshot:Snapshot,current:Snapshot,
 }
 export function makeSnapshot(state:unknown,meta:SnapshotMeta,receipts:Receipt[]=[]):Snapshot{
  assertTarget(meta.projectId,meta.classId);validateState(state);
+ requirePhotoFreeSnapshot(state);
  const iso=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/;
  if(!iso.test(meta.sourceUpdateTime)||!Number.isFinite(Date.parse(meta.sourceUpdateTime))||!iso.test(meta.createdAt)||!Number.isFinite(Date.parse(meta.createdAt))||!['scheduled','manual','before-restore'].includes(meta.reason))throw Error('백업 시간·사유를 확인하세요.');
  validateReceipts(receipts);if(meta.layout&&!['legacy','partitioned-v1'].includes(meta.layout))throw Error('지원하지 않는 저장 구조입니다.');
@@ -157,6 +162,7 @@ function identity(state:State){return state.members.map(m=>({id:m.id,role:m.role
 /** Restores domain records while keeping today's accounts/permissions and all command keys. */
 export function restoreState(snapshot:Snapshot,current:State,now=Date.now(),operationId:string=randomUUID()):State{
  validateSnapshot(snapshot,snapshot.projectId,snapshot.classId);validateState(current);
+ requirePhotoFreeSnapshot(current);
  if(JSON.stringify(identity(snapshot.state))!==JSON.stringify(identity(current)))throw Error('현재 학급 계정과 백업 명단이 다릅니다. 자동 복구를 중단합니다.');
  const next=structuredClone(snapshot.state);next.members=structuredClone(current.members);
  const audits=structuredClone(snapshot.state.audits),byActorId=new Map(audits.map(a=>[JSON.stringify([a.id,a.actor||'']),a]));

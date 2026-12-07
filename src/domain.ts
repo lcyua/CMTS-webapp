@@ -81,7 +81,7 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
   if(existing&&p.version!==(existing.version??1))throw Error('시험 신청이 변경되었습니다. 다시 불러오세요.');
   if(!existing&&s.exams.filter(e=>e.uid===actor&&(e.status==='pending'||e.status==='approved'&&e.date>=kstDate(now))).length>=20)throw Error('진행 중인 시험 신청은 학생당 20건까지 가능합니다.');
   if(s.exams.some(e=>e.id!==p.id&&e.uid===actor&&e.date===p.date&&['pending','approved'].includes(e.status)&&examTimesConflict(e,p)))throw Error('시간이 겹치는 신청이 있습니다.');
-  const data={uid:actor,studentNo:member.studentNo,name:member.name,typeId:type.id,typeName:type.name,date:p.date,start:p.start,timeMode:hasEnd?'interval':'start',...(hasEnd?{end:p.end}:{}),status:'pending',version:existing?(existing.version??1)+1:1};
+  const data={uid:actor,studentNo:member.studentNo,name:member.name,typeId:type.id,typeName:type.name,date:p.date,start:p.start,timeMode:hasEnd?'interval':'start',...(hasEnd?{end:p.end}:{}),...(p.periodStart!==undefined?{periodStart:p.periodStart,periodEnd:p.periodEnd}:{}),...(p.attachment!==undefined?{attachment:structuredClone(p.attachment)}:{}),status:'pending',version:existing?(existing.version??1)+1:1};
   if(existing){
    add('audits',{action:'examRevision',examId:existing.id,before:structuredClone(existing),at:now,actor});
    if(!hasEnd)delete existing.end;

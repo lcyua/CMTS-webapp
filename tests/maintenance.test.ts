@@ -88,6 +88,28 @@ test('partition backup captures every primary history page and legacy receipt in
  const broken=structuredClone(partition.main);broken._storage!.counts.events++;assert.throws(()=>materializeState(broken,{events:full.events,audits:full.audits}),/개수가/);
  assert.equal(storageLayout(partition.main).generation,'test-generation');
 });
+test('version 1 backups refuse attached exams in legacy and partitioned state without reading or writing photo bytes',async()=>{
+ const full=state();full.exams.push({id:'synthetic-exam',uid:'student-test',attachment:{id:'a'.repeat(64),name:'synthetic.jpg',contentType:'image/jpeg',size:100}});
+ assert.throws(()=>makeSnapshot(full,meta),/수험표 사진.*중단.*엑셀·사진 ZIP/);
+ for(const partitioned of [false,true]){
+  const partition=partitioned?partitionState(full,classId,0,'with-photos'):undefined;
+  const docs=new Map<string,any>(partition?.records.map(row=>[row.path,row.value])||[]);
+  docs.set(`classes/${classId}/private/state`,partition?.main||full);
+  const db=fakeDatabase(docs),before=structuredClone([...db.data]);
+  await assert.rejects(captureSnapshot(db,{projectId,classId,createdAt,reason:'manual'}),/수험표 사진.*중단/);
+  assert.equal(db.readOnlyTransactions,1);assert.equal(db.writeBatches,0);assert.deepEqual([...db.data],before);
+ }
+});
+test('attached version 1 snapshots and current states cannot start a restore or stage records',async()=>{
+ const clean=makeSnapshot(state(),meta),attached=structuredClone(clean);
+ attached.state.exams.push({id:'synthetic-exam',uid:'student-test',attachment:{id:'a'.repeat(64),name:'synthetic.jpg',contentType:'image/jpeg',size:100}});
+ const {sha256,...body}=attached;attached.sha256=createHash('sha256').update(JSON.stringify(body)).digest('hex');
+ assert.throws(()=>validateSnapshot(attached,projectId,classId),/수험표 사진/);
+ assert.throws(()=>restoreState(clean,attached.state),/수험표 사진/);
+ const db=fakeDatabase(new Map([[`classes/${classId}/private/state`,state()]])),before=structuredClone([...db.data]);
+ for(const [saved,current] of [[attached,clean],[clean,attached]])await assert.rejects(restoreSnapshot(db,saved,current,state(),current.sourceUpdateTime,100,'photos-unsupported'),/수험표 사진/);
+ assert.equal(db.readOnlyTransactions,0);assert.equal(db.writeBatches,0);assert.deepEqual([...db.data],before);
+});
 test('partition restore stages immutable generations, preserves receipts and switches only by final state CAS',async()=>{
  const original=state();original.events.push({id:'before',uid:'student-test',at:1});original.audits.push({id:'teacher-test_old',actor:'teacher-test',action:'points',input:'old-input',at:1});
  const saved=makeSnapshot(original,meta,auditReceipts(original)),live=structuredClone(original);live.events.push({id:'after',uid:'student-test',at:2});live.members[1].notifications={enabled:false};live.audits.push({id:'12_teacher-test_new',actor:'teacher-test',action:'points',input:'new-input',at:2});
