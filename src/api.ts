@@ -33,7 +33,21 @@ async function invoke<T=any>(name:string,data:object):Promise<{data:T}>{
  }finally{clearTimeout(timeout);}
 }
 export async function login(id:string,pw:string,google=false,remember=false){if(auth){if(auth.currentUser)await push.cleanup().catch(()=>{});await setPersistence(auth,remember?browserLocalPersistence:inMemoryPersistence);const r=google?await signInWithPopup(auth,new GoogleAuthProvider()):await signInWithEmailAndPassword(auth,id,pw);currentUid=r.user.uid;}else setDemoUser(id,remember);return refresh();}
-export async function refresh():Promise<State>{if(fn){const r=await invoke<State&{pushConfig?:{enabled:boolean;vapidKey:string}}>('portal',{classId,action:'readState',clientVersion:2});const state=r.data;push.configure(state.pushConfig||{enabled:false,vapidKey:''});const member=state.members.find(member=>member.id===auth?.currentUser?.uid);void push.sync(Boolean(member?.active)&&member?.notifications?.enabled!==false);return state;}return visible(demo,currentUid);}
+export async function refresh():Promise<State>{
+ if(!fn)return visible(demo,currentUid);
+ const requestingUid=auth?.currentUser?.uid;
+ const read=()=>invoke<State&{pushConfig?:{enabled:boolean;vapidKey:string}}>('portal',{classId,action:'readState',clientVersion:2});
+ let state=(await read()).data;
+ let member=state.members.find(member=>member.id===requestingUid);
+ // Apply the previously requested catalog once through an authenticated teacher command.
+ if(member?.role==='teacher'&&state.settings.find(setting=>setting.id==='class')?.examCatalogRevision!==1){
+  if(auth?.currentUser?.uid!==requestingUid)throw Error('로그인 상태가 바뀌었습니다. 다시 시도해 주세요.');
+  await invoke('portal',{classId,action:'examCatalog',p:{},key:crypto.randomUUID()});
+  state=(await read()).data;member=state.members.find(member=>member.id===requestingUid);
+ }
+ if(auth?.currentUser?.uid!==requestingUid)throw Error('로그인 상태가 바뀌었습니다. 다시 시도해 주세요.');
+ push.configure(state.pushConfig||{enabled:false,vapidKey:''});void push.sync(Boolean(member?.active)&&member?.notifications?.enabled!==false);return state;
+}
 export async function send(action:string,p:Record<string,any>,key=crypto.randomUUID()){
  if(!navigator.onLine)throw Error('오프라인에서는 제출할 수 없습니다.');
  if(fn)await invoke('portal',{classId,action,p,key});

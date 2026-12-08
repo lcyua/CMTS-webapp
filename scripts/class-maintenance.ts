@@ -17,7 +17,7 @@ const input=['restore','check'].includes(operation)?values['--file']:undefined;
 if(['restore','check'].includes(operation)&&!input)throw Error('--file 백업 경로가 필요합니다.');
 const snapshot=input?readSnapshot(input,projectId,classId):undefined;
 if(operation==='check'){
- console.log(JSON.stringify({operation,projectId,classId,valid:true,sourceUpdateTime:snapshot!.sourceUpdateTime,createdAt:snapshot!.createdAt,tables:stateSummary(snapshot!.state)}));
+ console.log(JSON.stringify({operation,projectId,classId,valid:true,snapshotVersion:snapshot!.version,photos:snapshot!.photos?.length||0,sourceUpdateTime:snapshot!.sourceUpdateTime,createdAt:snapshot!.createdAt,tables:stateSummary(snapshot!.state)}));
 }else if(operation==='prune-local'){
  const plan=planPrune(directory,projectId,classId,Number(values['--keep-last']||30),Number(values['--older-than-days']||30));
  console.log(JSON.stringify({operation,projectId,classId,mode:apply?'apply':'dry-run',count:plan.length,bytes:plan.reduce((n,p)=>n+p.bytes,0)}));
@@ -52,7 +52,7 @@ if(operation==='check'){
    if(operation==='backup'){
    const reason=values['--reason']||'manual';if(!['manual','scheduled'].includes(reason))throw Error('백업 사유는 manual 또는 scheduled입니다.');
    const path=writeSnapshot(directory,current);
-   console.log(JSON.stringify({operation,projectId,classId,file:path,sourceUpdateTime:updateTime}));
+   console.log(JSON.stringify({operation,projectId,classId,file:path,snapshotVersion:current.version,photos:current.photos?.length||0,sourceUpdateTime:updateTime}));
    }else{
    if(updateTime!==values['--expect-update-time'])throw Error('inspect 이후 학급이 변경됐습니다. 새 상태를 확인하세요.');
    privateDirectory(directory);const before=writeSnapshot(directory,current);

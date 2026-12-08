@@ -24,7 +24,7 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
  headers['Access-Control-Allow-Headers']='Authorization,Content-Type';headers['Access-Control-Allow-Methods']='POST,OPTIONS';
  const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers});
  if(req.method==='OPTIONS')return new Response(null,{status:204,headers});
- if(new URL(req.url).pathname==='/health')return json({ok:true,service:'wooriban-api',apiVersion:2,configured:!!env.FIREBASE_SERVICE_ACCOUNT&&!!env.STUDENT_PIN_PEPPER,features:{history:true,push:clientPushConfig(env).enabled}});
+ if(new URL(req.url).pathname==='/health')return json({ok:true,service:'wooriban-api',apiVersion:2,configured:!!env.FIREBASE_SERVICE_ACCOUNT&&!!env.STUDENT_PIN_PEPPER,features:{history:true,push:clientPushConfig(env).enabled,examPhotos:true,examCatalog:1}});
  let stage='request';
  try{
   if(req.method!=='POST')throw new HttpError(405,'POST required');

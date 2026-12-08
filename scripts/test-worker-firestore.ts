@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 import {balance,kstDate,type State} from '../src/domain';
 import {seed} from '../src/seed';
 import {Store,type Document} from '../worker/store';
-import {HISTORY_TABLES,StateRepository,partitionState,type Write} from '../worker/state-repository';
+import {HISTORY_TABLES,StateRepository,partitionState,findStoredRecord,type Write} from '../worker/state-repository';
 import {digest,pinPassword} from '../worker/credentials';
+import {submitExam,readExamPhoto} from '../worker/exam-attachments';
+import {MAX_EXAM_PHOTO_BYTES,type PhotoUpload} from '../src/exam-photo';
+import {syntheticPhoto} from '../tests/helpers/exam-photo-fixture';
+import {makeSnapshot,validateSnapshot,type PhotoBackup} from './maintenance-core';
 
 const project='demo-worker-firestore';
 const host=process.env.FIRESTORE_EMULATOR_HOST;
@@ -40,6 +44,12 @@ function fixture():State{
  state.roles=[];state.items=[{id:'test-item',name:'Synthetic Item',price:40,needDate:false,active:true,version:1}];return state;
 }
 function check(name:string){console.log(`PASS ${name}`);}
+/** Keep the native boundary fixture synthetic while exercising a full-size Firestore string. */
+function largeSyntheticPhoto():PhotoUpload{
+ const source=Buffer.from(syntheticPhoto('synthetic-boundary.jpg').data,'base64'),chunks=[source.subarray(0,2)];let remaining=MAX_EXAM_PHOTO_BYTES-source.length;
+ while(remaining){const length=Math.min(remaining,65537),segment=Buffer.alloc(length);assert.ok(length>=4);segment[0]=0xff;segment[1]=0xfe;segment[2]=(length-2)>>8;segment[3]=(length-2)&0xff;chunks.push(segment);remaining-=length;}
+ chunks.push(source.subarray(2));const bytes=Buffer.concat(chunks);return {name:'synthetic-boundary.jpg',contentType:'image/jpeg',data:bytes.toString('base64'),size:bytes.length};
+}
 
 const mainErrors:unknown[]=[];
 try{
@@ -116,7 +126,33 @@ try{
  assert.equal(restoredProfile.members.find(member=>member.id==='student1')?.studentNo,'00001');assert.equal(restoredProfile.members.find(member=>member.id==='student1')?.profileVersion,4);assert.deepEqual(restoredProfile.members.map(member=>member.id).sort(),profileUIDs);
  assert.equal(await pinPassword('0123','synthetic-native-pepper-'.repeat(3),restoredCredential.salt),originalDerived);
  const profileAudits=await profileRepository.listHistory('teacher','audits');assert.equal(profileAudits.records.length,3);assert.doesNotMatch(JSON.stringify(profileAudits.records),/authEmail|salt|firebase-password-v1|synthetic-native-pepper/);assert.doesNotMatch(JSON.stringify(profileAudits.records.map(record=>record.input)),/0123/);check('native profile rename, retired-number revert, credential preservation and zero-read name edits');
- console.log(JSON.stringify({ok:true,project,host,checks:7,syntheticDocuments:[...stores].reduce((count,item)=>count+item.paths.size,0),productionAccess:false}));
+ const photoClass='worker-rest-photo-'+suffix,photoStore=new EmulatorStore(photoClass),photoRepository=new StateRepository(photoStore,photoClass),photoState=fixture(),photo=largeSyntheticPhoto();
+ await photoStore.put([{path:photoRepository.statePath,value:photoState,previous:null}]);
+ const application={typeId:photoState.examTypes[0].id,date:'2099-01-01',start:'10:00',periodStart:1,periodEnd:7,photoUpload:photo};
+ await submitExam(photoRepository,'student1',application,'native-photo-new',now);
+ const photoView=await photoRepository.readState('student1'),exam=photoView.exams[0];assert.ok(exam?.attachment);assert.equal(exam.attachment.size,MAX_EXAM_PHOTO_BYTES);assert.equal(exam.periodStart,1);assert.equal(exam.periodEnd,7);
+ assert.deepEqual(await readExamPhoto(photoRepository,'student1',exam.id,exam.attachment.id),photo);assert.deepEqual(await readExamPhoto(photoRepository,'teacher',exam.id),photo);
+ const foreignReadStart=photoStore.reads.length;await assert.rejects(readExamPhoto(photoRepository,'student2',exam.id),/권한/);assert.ok(photoStore.reads.slice(foreignReadStart).every(path=>!path.includes('/examAttachments/')));
+ assert.equal((await submitExam(photoRepository,'student1',application,'native-photo-new',now+1)).duplicate,true);
+ await assert.rejects(submitExam(photoRepository,'student1',{...application,photoUpload:{...photo,name:'synthetic-other.jpg'}},'native-photo-new',now+2),/동일 요청/);
+ const storedPhoto=photoStore.value(await photoStore.get(`classes/${photoClass}/examAttachments/${exam.attachment.id}`));assert.deepEqual(storedPhoto.photo,photo);
+ const purePhotoState=fixture();purePhotoState.exams=[(await findStoredRecord(photoStore,photoClass,'exams',exam.id))!.record];
+ const photoAudits=(await photoRepository.listHistory('teacher','audits')).records;assert.ok(photoAudits.length);assert.ok(!JSON.stringify(photoAudits).includes(photo.data));
+ assert.ok(!JSON.stringify(photoStore.value(await photoStore.get(photoRepository.statePath))).includes(photo.data));
+ const photoBackups:PhotoBackup[]=[{id:exam.attachment.id,...storedPhoto}];
+ // This maintenance project ID is validation metadata only; the transport above still refuses every production URL.
+ const captured=makeSnapshot(purePhotoState,{projectId:'wooriban-2027',classId:photoClass,sourceUpdateTime:'2026-12-08T00:00:00.000000001Z',createdAt:'2026-12-08T00:00:01.000Z',reason:'manual',layout:'partitioned-v1'},[],photoBackups);
+ assert.equal(captured.version,2);assert.deepEqual(validateSnapshot(JSON.parse(JSON.stringify(captured)),'wooriban-2027',photoClass),captured);
+ const replacement=syntheticPhoto('synthetic-replacement.jpg');
+ await submitExam(photoRepository,'student1',{...application,id:exam.id,version:1,start:'11:00',photoUpload:replacement},'native-photo-replace',now+3);
+ const replaced=(await photoRepository.readState('teacher')).exams.find(row=>row.id===exam.id)!;assert.notEqual(replaced.attachment.id,exam.attachment.id);
+ assert.deepEqual(await readExamPhoto(photoRepository,'student1',exam.id,replaced.attachment.id),replacement);await assert.rejects(readExamPhoto(photoRepository,'teacher',exam.id,exam.attachment.id),/권한/);
+ const retiredPhoto=photoStore.value(await photoStore.get(`classes/${photoClass}/examAttachments/${exam.attachment.id}`));assert.equal(retiredPhoto.deleted,true);assert.equal(retiredPhoto.photo,undefined);
+ assert.deepEqual(captured.photos?.[0]?.photo,photo,'The validated snapshot retains original bytes after native replacement.');
+ await photoRepository.execute('teacher','member',{uid:'student1',active:false,delegations:[]},'native-photo-inactive',now+4);
+ await assert.rejects(readExamPhoto(photoRepository,'student1',exam.id),/권한/);assert.deepEqual(await readExamPhoto(photoRepository,'teacher',exam.id),replacement);
+ check('native 300KiB photo storage, private reads, atomic replacement and v2 backup byte retention');
+ console.log(JSON.stringify({ok:true,project,host,checks:8,syntheticDocuments:[...stores].reduce((count,item)=>count+item.paths.size,0),productionAccess:false}));
 }catch(error){mainErrors.push(error);throw error;
 }finally{
  const cleanupErrors:unknown[]=[];

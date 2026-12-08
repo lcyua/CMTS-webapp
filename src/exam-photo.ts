@@ -44,7 +44,18 @@ function jpeg(bytes:Uint8Array){
 export function validateExamPhoto(value:unknown):asserts value is PhotoUpload{
  object(value);properties(value,['name','contentType','data','size']);metadata(value);
  if(typeof value.data!=='string'||value.data.length>Math.ceil(MAX_EXAM_PHOTO_BYTES/3)*4||value.data.length%4!==0||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.data))throw Error('수험표 사진 데이터를 확인하세요.');
- let decoded:string;try{decoded=atob(value.data);}catch{throw Error('수험표 사진 데이터를 확인하세요.');}
- if(decoded.length!==value.size||btoa(decoded)!==value.data)throw Error('수험표 사진 크기를 확인하세요.');
- const bytes=Uint8Array.from(decoded,character=>character.charCodeAt(0));jpeg(bytes);
+ const nativeDecode=(Uint8Array as unknown as {fromBase64?:(data:string,options:{lastChunkHandling:'strict'})=>Uint8Array}).fromBase64;
+ const nativeEncode=(Uint8Array.prototype as unknown as {toBase64?:()=>string}).toBase64;
+ let bytes:Uint8Array;
+ if(typeof nativeDecode==='function'&&typeof nativeEncode==='function'){
+  // Workers with native Base64 support avoid an intermediate binary string.
+  try{bytes=nativeDecode.call(Uint8Array,value.data,{lastChunkHandling:'strict'});}catch{throw Error('수험표 사진 데이터를 확인하세요.');}
+  if(bytes.length!==value.size||nativeEncode.call(bytes)!==value.data)throw Error('수험표 사진 크기를 확인하세요.');
+ }else{
+  let decoded:string;try{decoded=atob(value.data);}catch{throw Error('수험표 사진 데이터를 확인하세요.');}
+  if(decoded.length!==value.size||btoa(decoded)!==value.data)throw Error('수험표 사진 크기를 확인하세요.');
+  // Avoid the string iterator/callback allocation cost at the 300KiB boundary.
+  bytes=new Uint8Array(decoded.length);for(let index=0;index<decoded.length;index++)bytes[index]=decoded.charCodeAt(index);
+ }
+ jpeg(bytes);
 }

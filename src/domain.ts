@@ -1,5 +1,6 @@
 import {boolean,calendarDate,calendarMonth,clockTime,commandInput,id,integer,settingData,strings,text} from './validation';
 import {examTimesConflict} from './exam-time';
+import {defaultExamTypes} from './exam-types';
 export type RecordData = Record<string, any>;
 export interface State { members:RecordData[]; notices:RecordData[]; items:RecordData[]; roles:RecordData[]; allowances:RecordData[]; lots:RecordData[]; events:RecordData[]; requests:RecordData[]; quizzes:RecordData[]; attempts:RecordData[]; exams:RecordData[]; examTypes:RecordData[]; plans:RecordData[]; inbox:RecordData[]; audits:RecordData[]; payouts:RecordData[]; settings:RecordData[] }
 export const tables: (keyof State)[]=['members','notices','items','roles','allowances','lots','events','requests','quizzes','attempts','exams','examTypes','plans','inbox','audits','payouts','settings'];
@@ -72,6 +73,28 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
   add('attempts',{uid:actor,date,quizId:q.id,quizVersion:q.version,choice:p.choice,correct,question:q.question,options:structuredClone(q.options),explanation:q.explanation,at:now},date+'_'+actor);
   if(q.submittedAt===undefined)q.submittedAt=now;
   if(correct)grant(actor,10,'일일문제풀이',date+'_'+actor);else event(actor,'quiz',0,'일일문제풀이');
+ }else if(action==='examCatalog'){
+  requireTeacher();
+  const classSetting=s.settings.find(setting=>setting.id==='class');
+  if(!classSetting)throw Error('학급 설정을 확인하세요.');
+  if(classSetting.examCatalogRevision===1)return;
+  if(classSetting.examCatalogRevision!==undefined)throw Error('지원하지 않는 시험 종목 설정 버전입니다.');
+  const classVersion=integer(classSetting.version??1,1,2147483646,'학급 설정 버전');
+  const desired=defaultExamTypes(),selected=new Set<string>(),knownIds=new Set<string>();
+  for(const type of s.examTypes){id(type.id,'시험 종목 ID');if(knownIds.has(type.id))throw Error('중복 시험 종목 ID가 있습니다.');knownIds.add(type.id);}
+  // Validate every collision before modifying the catalog, class marker or audit history.
+  for(const wanted of desired){const occupied=s.examTypes.find(type=>type.id===wanted.id);if(occupied&&occupied.name!==wanted.name)throw Error('시험 종목 ID가 다른 이름으로 사용 중입니다. 교사 설정을 확인하세요.');}
+  const next=s.examTypes.map(type=>structuredClone(type));
+  for(const wanted of desired){
+   let chosen=next.find(type=>type.id===wanted.id);
+   if(!chosen)chosen=next.filter(type=>type.name===wanted.name).sort((a,b)=>a.id.localeCompare(b.id))[0];
+   if(!chosen){chosen={...wanted,createdAt:now,updatedAt:now};next.push(chosen);}
+   selected.add(chosen.id);
+  }
+  for(const type of next){const active=selected.has(type.id);if(type.active!==active){type.version=integer(type.version??1,1,2147483646,'시험 종목 버전')+1;type.updatedAt=now;type.active=active;}}
+  const before=s.examTypes.map(type=>Object.fromEntries(['id','name','active','version','createdAt','updatedAt'].filter(field=>Object.hasOwn(type,field)).map(field=>[field,type[field]])));
+  add('audits',{action:'examCatalogRevision',revision:1,before,at:now,actor});
+  s.examTypes=next;Object.assign(classSetting,{examCatalogRevision:1,version:classVersion+1,updatedAt:now});
  }else if(action==='exam'){
   requireStudent();const type=s.examTypes.find(t=>t.id===p.typeId&&t.active);
   const hasEnd=p.end!==undefined;

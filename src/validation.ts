@@ -30,7 +30,7 @@ export function strings(value:unknown,label:string,max:number,allowed?:(value:st
 
 const commandFields:Record<string,readonly string[]>={
  shop:['itemId','date'],requestStatus:['id','status','version','reason'],points:['uid','amount','reason'],payout:['month'],quiz:['choice','version'],
- exam:['id','version','typeId','date','start','end','periodStart','periodEnd','attachment'],examStatus:['id','status','version','reason'],plan:['id','version','assignments','labels'],
+ examCatalog:[],exam:['id','version','typeId','date','start','end','periodStart','periodEnd','attachment'],examStatus:['id','status','version','reason'],plan:['id','version','assignments','labels'],
  save:['table','id','version','data'],member:['uid','active','delegations'],memberProfile:['uid','name','studentNo','previousStudentNo','version'],preferences:['enabled'],notify:['uids','body'],read:['id']
 };
 export function commandInput(action:unknown,p:unknown,key:unknown):asserts p is RecordData {
@@ -68,8 +68,9 @@ export function settingData(s:State,table:string,entryId:string,raw:unknown,old:
  let allowed=settingFields[table];
  if(table==='settings')allowed=entryId==='class'?['year','className']:entryId==='shop'?['message']:entryId==='notifications'?['grant','spend','earn']:[];
  if(!allowed?.length)throw Error('허용되지 않은 설정입니다.');
- fields(raw,[...allowed,...metadata],'설정');
- for(const field of metadata)if(Object.hasOwn(raw,field)&&(!old||raw[field]!==old[field]))throw Error('설정의 ID·버전·시간은 변경할 수 없습니다.');
+ const readonlyFields=table==='settings'&&entryId==='class'?[...metadata,'examCatalogRevision']:metadata;
+ fields(raw,[...allowed,...readonlyFields],'설정');
+ for(const field of readonlyFields)if(Object.hasOwn(raw,field)&&(!old||raw[field]!==old[field]))throw Error('설정의 ID·버전·시간은 변경할 수 없습니다.');
  const data:RecordData={};for(const field of allowed)if(Object.hasOwn(raw,field))data[field]=raw[field];else if(old&&Object.hasOwn(old,field))data[field]=old[field];
  if(table!=='settings')data.active=data.active===undefined?true:boolean(data.active,'활성 상태');
  if(['items','roles','allowances','examTypes'].includes(table))text(data.name,'이름',100);
