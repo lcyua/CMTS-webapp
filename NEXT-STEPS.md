@@ -1,5 +1,14 @@
 ## 2026-12-08 운영 배포 진행
 
+**서버 배포 완료 / Hosting 사용자 실행 대기**
+
+- 소스 `b0a479809cd037a13c66daa6410ef17374f5a813`, Worker `204f75e9-b4f0-4272-963c-779ac1bfe4ed`, 시작 2ms입니다. `--keep-vars`로 기존 비밀값·푸시 활성화·cron을 유지했습니다.
+- 실제 health에서 configured/history/push/examPhotos=true, examCatalog=1을 확인했습니다. 익명 state/photo는 401, 허용하지 않은 Origin은 403입니다. 학생 데이터·계정·비밀번호를 조회하지 않고 확인한 결과입니다.
+- 최종 테스트 209/209, 운영 빌드·Worker strict·Functions 호환 빌드 통과. 로컬 실제 Firestore 8/8 그룹 및 1,232개 합성 문서 정리도 확인했습니다. native Base64 지원 workerd에서 최대 사진 검증 elapsed 평균 1.21ms이며 실제 운영 요청 전체 CPU의 보장은 아닙니다.
+- PC 실행용 `wooriban-production-2026-12-08.zip`: 316211바이트, 18개 파일, SHA-256 `62ba015ba69c8e7dda80bbfa0a9d3476f51e7b58c7c4d53085af1b7675a863ee`. 현재 빌드 main JS는 `index-D4jzakN8.js`입니다. 배포 스크립트는 새 서버 기능과 파일 해시를 확인하고 Hosting·사진 본문 인덱스 제외만 non-interactive로 배포합니다. 계정·PIN·서버 키·Functions는 묶음에 없습니다.
+- 사용자에게 ZIP과 PC 배포 실행 안내를 전달했습니다. ‘Deploy complete’ 답변과 실제 HTML/asset 반영을 확인하기 전에는 Hosting 완료로 보고하지 않습니다. 이후 운영 주소에서 업데이트 적용·교사 로그인(8종 목록 일회 반영)·학생 신청 교시/사진·Excel ZIP을 확인합니다.
+
+
 - 사용자가 운영 배포를 승인했습니다. 사진 포함 v2 백업·복구를 완료했고 사진 없는 v1과 호환합니다. 원격 운영 백업·복구를 실행한 것은 아닙니다.
 - 새 화면에서 활성 교사 로그인 시 요청한 8종 시험 목록을 한 번 반영합니다. 기존 ID·이름·신청 기록을 보존하고 계정/PIN을 건드리지 않습니다.
 - 300KiB 사진의 문자열 변환을 최적화했습니다. 로컬 Node 검증 중앙값 31.1→2.11ms, parse/검증/hash/encode 중앙값 5.77ms이며 실제 Worker 요청 전체 CPU와는 다릅니다.
