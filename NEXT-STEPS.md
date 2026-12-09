@@ -1,6 +1,15 @@
+## 2026-12-09 운영 Hosting 배포 확인 완료
+
+- 사용자가 PC 배포 스크립트의 ‘Deploy complete’를 확인했습니다. 운영 주소 https://wooriban-2027.web.app 의 HTML에서 새 `index-D4jzakN8.js`를 확인했습니다.
+- 원격 HTML·JS·CSS·아이콘·manifest·서비스 워커·푸시 워커 **11개 파일의 SHA-256이 배포 ZIP과 모두 일치**합니다. index no-store, sw no-cache와 새 자산 전체 precache도 확인했습니다. 새 Hosting release ID와 원격 Firestore 인덱스 메타데이터는 별도로 조회하지 않았습니다.
+- 운영 API 공개 검사 **7/7** 통과: health의 configured/history/push/examPhotos=true·examCatalog=1, no-store, 운영 Origin 허용·외부 403, 익명 state/photo 401, OPTIONS 204·GET portal 405입니다.
+- 서버는 `204f75e9-b4f0-4272-963c-779ac1bfe4ed`, 화면 소스는 `b0a479809cd037a13c66daa6410ef17374f5a813`에 대응합니다. 기존 18명 계정/PIN 재발급·비밀번호 조회·결제 연결·Functions 배포는 하지 않았습니다.
+- 교사는 실제 사이트 새로고침·업데이트 적용 후 먼저 로그인합니다. 최초 교사 로그인 때 8종 시험 목록을 한 번 적용하며 기존 ID·이름·신청 기록은 보존합니다. 기존 학생 이름·학번은 ‘설정 → 학생 이름·학번 관리’에서 수정합니다. 새 학생 추가 명단인지 기존 18명 정보 수정인지는 아직 사용자 답변 전이므로 신규 발급을 실행하지 않습니다.
+- 배포 확인 범위는 위 공개 파일·서버 검사와 사용자 CLI 완료 보고입니다. 새 운영 버전에서 인증 후 실제 학생 사진 신청·개별 엑셀 다운로드·화면 렌더링을 직접 확인한 결과는 아닙니다. 이전 Chrome 알림 실수신·자동로그인/새로고침/로그아웃 사용자 확인은 기존 완료 기록으로 보존합니다.
+
 ## 2026-12-08 운영 배포 진행
 
-**서버 배포 완료 / Hosting 사용자 실행 대기**
+**2026-12-08 당시 서버 완료·Hosting 대기 기록 — 12-09 반영 확인 완료**
 
 - 소스 `b0a479809cd037a13c66daa6410ef17374f5a813`, Worker `204f75e9-b4f0-4272-963c-779ac1bfe4ed`, 시작 2ms입니다. `--keep-vars`로 기존 비밀값·푸시 활성화·cron을 유지했습니다.
 - 실제 health에서 configured/history/push/examPhotos=true, examCatalog=1을 확인했습니다. 익명 state/photo는 401, 허용하지 않은 Origin은 403입니다. 학생 데이터·계정·비밀번호를 조회하지 않고 확인한 결과입니다.
