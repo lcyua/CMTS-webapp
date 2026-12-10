@@ -1,5 +1,13 @@
 ## 2026-12-10 학생 관리 보완
 
+**학생 관리 서버 배포 완료 / 새 Hosting 사용자 실행 대기**
+
+- 소스 `993c23437560246317c812c6ab0b87889a4bb814`, Worker `0bb25083-04ca-48d0-af3d-71f404e6258f`, 시작 1ms입니다. 기존 비밀값·푸시 활성화·cron을 `--keep-vars`로 유지했습니다.
+- 실제 health에서 configured=true, history/push/examPhotos=true, examCatalog=1, studentManagement=1을 확인했습니다. 익명 PIN 변경·학생 삭제·이름 일괄 저장은 모두 401이며 학생 자료를 조회하거나 변경하지 않고 점검했습니다.
+- 새 ZIP `wooriban-student-management-2026-12-10.zip`: 322381바이트, 18개 파일, SHA-256 `8a3f34a6560c16eefa9e8ae19c5a1f84bb4151d29b0a529aec9553f6471d67f4`. 새 main JS는 `index-BRva6009.js`입니다. 파일·서버 기능을 먼저 확인한 뒤 Hosting만 non-interactive로 배포하며 학생 명단·PIN·서버 비밀키·Functions는 포함하지 않습니다.
+- 이 환경에는 Firebase CLI 운영자 로그인이 없어 이전처럼 PC에서 배포 스크립트를 실행해야 화면에 버튼이 표시됩니다. 사용자의 Deploy complete와 원격 파일 반영을 확인하기 전에는 Hosting 완료로 표시하지 않습니다.
+
+
 최종 검증: 단위·HTTP 테스트 **253/253**, TypeScript·운영 빌드·Worker strict·Functions 호환 빌드 통과. 실제 로컬 Firestore **9/9**, Auth Emulator claim refresh, 가상 Chromium UI **8/8**을 확인했습니다. 합성 문서 1,248개와 테스트 계정을 정리했습니다. 보호된 401은 현재 사용자와 토큰이 여전히 같은 경우에만 로컬 푸시 중지·로그아웃을 진행합니다.
 
 사용자가 학생 삭제·비밀번호 변경과 이름 일괄 수정을 요청했습니다. 이름은 여러 행 입력/학번·이름 TSV·CSV 붙여넣기 후 한 번에 저장하며 전체 버전 검사를 거칩니다. 삭제·복원은 같은 UID·PIN·기록을 보존합니다. PIN은 선택 학생만 교사가 확인 후 바꾸며 기존 PIN 원문은 조회하지 않습니다. 실제 학생 삭제·복원·PIN 변경·명단 저장을 이 작업에서 실행하지 않았습니다.
