@@ -1,3 +1,11 @@
+## 2026-12-10 학생 관리 보완
+
+최종 검증: 단위·HTTP 테스트 **253/253**, TypeScript·운영 빌드·Worker strict·Functions 호환 빌드 통과. 실제 로컬 Firestore **9/9**, Auth Emulator claim refresh, 가상 Chromium UI **8/8**을 확인했습니다. 합성 문서 1,248개와 테스트 계정을 정리했습니다. 보호된 401은 현재 사용자와 토큰이 여전히 같은 경우에만 로컬 푸시 중지·로그아웃을 진행합니다.
+
+사용자가 학생 삭제·비밀번호 변경과 이름 일괄 수정을 요청했습니다. 이름은 여러 행 입력/학번·이름 TSV·CSV 붙여넣기 후 한 번에 저장하며 전체 버전 검사를 거칩니다. 삭제·복원은 같은 UID·PIN·기록을 보존합니다. PIN은 선택 학생만 교사가 확인 후 바꾸며 기존 PIN 원문은 조회하지 않습니다. 실제 학생 삭제·복원·PIN 변경·명단 저장을 이 작업에서 실행하지 않았습니다.
+
+로컬 Auth Emulator에서 custom claim의 refresh 후 유지, 실제 Firestore Emulator 9/9 그룹과 합성 문서 1,248개 정리를 확인했습니다. 실제 Chromium의 가상 데이터 UI 8/8, 649/390px overflow없음·JS error0도 확인했습니다. 새 운영 서버·Hosting 배포 결과는 후속 항목에 기록합니다. 이전 알림 권한 응답 지연은 실행 기기·브라우저 확인 답변 대기 상태이며 이번 학생 관리 변경으로 해결됐다고 표시하지 않습니다.
+
 ## 2026-12-09 운영 Hosting 배포 확인 완료
 
 - 사용자가 PC 배포 스크립트의 ‘Deploy complete’를 확인했습니다. 운영 주소 https://wooriban-2027.web.app 의 HTML에서 새 `index-D4jzakN8.js`를 확인했습니다.

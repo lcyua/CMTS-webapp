@@ -2,6 +2,7 @@ import type {State} from '../src/domain';
 import {digest} from './credentials';
 import {pushMessage,pushRegistryPath} from './push';
 import {Conflict,encode,Store,UpstreamError} from './store';
+import {assertLoginRevision} from './student-session';
 
 const COOLDOWN=60000,DEVICE_MAX_AGE=90*86400000;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -30,18 +31,19 @@ function providerFailure(status:number,code?:string):PushTestError {
 }
 
 /** Authenticated operator action: exactly one of the requesting teacher's currently registered devices. */
-export async function sendOwnPushTest(store:Store,classId:string,uid:string,state:State,input:unknown,oauthToken:()=>Promise<string>,enabled:boolean,now=Date.now()):Promise<{sent:true}>{
+export async function sendOwnPushTest(store:Store,classId:string,uid:string,state:State,input:unknown,oauthToken:()=>Promise<string>,enabled:boolean,now=Date.now(),loginRevision?:unknown):Promise<{sent:true}>{
  if(!enabled)throw new PushTestError(409,'PUSH_TEST_DISABLED','기기 알림 기능이 아직 활성화되지 않았습니다.');
  if(typeof classId!=='string'||!/^[-a-zA-Z0-9_]{1,80}$/.test(classId)||typeof uid!=='string'||!uid||uid.length>128||!Number.isSafeInteger(now)||now<0)throw invalid();
  if(!input||typeof input!=='object'||Array.isArray(input))throw invalid();
  const data=input as Record<string,unknown>;
  if(Object.keys(data).some(key=>!['action','deviceId','classId'].includes(key))||data.action!=='test'||typeof data.deviceId!=='string'||!uuid.test(data.deviceId)||data.classId!==undefined&&data.classId!==classId)throw invalid();
  teacher(state,uid);
+ assertLoginRevision(state,uid,loginRevision);
  const statePath=`classes/${classId}/private/state`,registryPath=await pushRegistryPath(classId,uid),limitPath=`classes/${classId}/pushTestLimits/${await digest(uid)}`;
  let targetToken:string|undefined;
  for(let attempt=0;attempt<8;attempt++){
   const [stateDoc,registryDoc,limitDoc]=await store.getMany([statePath,registryPath,limitPath]);
-  teacher(store.value(stateDoc) as State|null,uid);
+  const fresh=store.value(stateDoc) as State|null;teacher(fresh,uid);assertLoginRevision(fresh,uid,loginRevision);
   const registry=store.value(registryDoc),entries=Array.isArray(registry?.devices)?registry.devices:[];
   const matches=entries.filter((device:any)=>device&&device.deviceId===data.deviceId);
   if(!stateDoc||!registryDoc||entries.length>5||matches.length!==1)throw deviceMissing();

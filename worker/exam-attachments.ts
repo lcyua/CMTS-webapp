@@ -3,6 +3,7 @@ import {commandInput,id,record} from '../src/validation';
 import {validateExamAttachment,validateExamPhoto,type ExamAttachment,type PhotoUpload} from '../src/exam-photo';
 import {digest} from './credentials';
 import {StateRepository,findStoredRecord,type ExecuteOptions,type Write} from './state-repository';
+import {StudentSessionError} from './student-session';
 
 const denied=()=>Error('사진을 확인할 권한이 없거나 파일이 없습니다.');
 const path=(repository:StateRepository,attachmentId:string)=>`classes/${repository.classId}/examAttachments/${attachmentId}`;
@@ -49,8 +50,9 @@ export async function readExamPhoto(repository:StateRepository,uid:string,examId
  try{id(examId);}catch{throw denied();}
  const document=await repository.store.get(repository.statePath);
  const state=repository.store.value(document) as (State&{_storage?:{generation?:string}})|null;
- const me=state?.members.find(member=>member.id===uid&&member.active&&['teacher','student'].includes(member.role));
- if(!state||!me)throw denied();
+ if(!state)throw denied();
+ let me:RecordData;
+ try{me=repository.authorizeMember(state,uid);}catch(error){if(error instanceof StudentSessionError)throw error;throw denied();}
  const exam=state.exams.find(item=>item.id===examId)||(await findStoredRecord(repository.store,repository.classId,'exams',examId,state._storage?.generation))?.record;
  if(!exam||(me.role!=='teacher'&&exam.uid!==uid)||!exam.attachment)throw denied();
  try{validateExamAttachment(exam.attachment);}catch{throw denied();}

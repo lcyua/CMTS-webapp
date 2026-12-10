@@ -148,9 +148,35 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
   if(old)Object.assign(old,data,{id:old.id,version:old.version+1,updatedAt:now});else add(table,{...data,createdAt:now,version:1},entryId);
  }else if(action==='member'){
   requireTeacher();boolean(p.active,'학생 활성 상태');const delegations=strings(p.delegations??[],'편집 권한',2,value=>['seat','cleaning'].includes(value));
-  const m=s.members.find(m=>m.id===p.uid&&m.role==='student');if(!m)throw Error('학생이 없습니다.');m.active=p.active;m.delegations=[...delegations];
+  const m=s.members.find(m=>m.id===p.uid&&m.role==='student');if(!m)throw Error('학생이 없습니다.');if(m.deletedAt!==undefined)throw Error('삭제한 학생은 학생 관리에서 먼저 복원하세요.');m.active=p.active;m.delegations=[...delegations];
+ }else if(action==='memberDelete'||action==='memberRestore'||action==='memberPassword'){
+  requireTeacher();const target=s.members.find(m=>m.id===p.uid&&m.role==='student');if(!target)throw Error('학생이 없습니다.');
+  const version=target.profileVersion??1;
+  if(!Number.isSafeInteger(version)||version<1||version>=2147483647||p.version!==version||p.previousStudentNo!==target.studentNo)throw Error('학생정보가 변경되었습니다. 최신 정보를 다시 불러오세요.');
+  if(action==='memberRestore'?(target.deletedAt===undefined):(target.deletedAt!==undefined))throw Error(action==='memberRestore'?'삭제 목록의 학생만 복원할 수 있습니다.':'삭제한 학생은 먼저 복원하세요.');
+  if(action==='memberPassword'&&!target.active)throw Error('활성 학생의 비밀번호만 변경할 수 있습니다.');
+  const plans=action==='memberDelete'?s.plans.filter(plan=>plan.assignments.includes(target.id)).map(plan=>({plan,version:integer(plan.version??1,1,2147483646,'배치 버전'),before:structuredClone(plan)})):[];
+  const roles=action==='memberDelete'?s.roles.filter(role=>role.uids.includes(target.id)).map(role=>({role,version:integer(role.version??1,1,2147483646,'역할 버전')})):[];
+  for(const {plan,version,before} of plans){add('audits',{action:'planRevision',planId:plan.id,before,actor,at:now});plan.assignments=plan.assignments.map((uid:string)=>uid===target.id?'':uid);plan.version=version+1;plan.updatedAt=now;}
+  for(const {role,version} of roles){role.uids=role.uids.filter((uid:string)=>uid!==target.id);role.version=version+1;role.updatedAt=now;}
+  target.profileVersion=version+1;target.profileUpdatedAt=now;target.loginRevision=p.loginRevision;
+  if(action==='memberDelete'){target.active=false;target.deletedAt=now;target.delegations=[];}
+  if(action==='memberRestore'){target.active=true;delete target.deletedAt;}
+ }else if(action==='memberNames'){
+  requireTeacher();
+  const edits=p.changes.map((change:RecordData)=>{
+   const target=s.members.find(m=>m.id===change.uid&&m.role==='student');if(!target)throw Error('학생이 없습니다.');
+   if(target.deletedAt!==undefined)throw Error('삭제된 학생은 복원한 뒤 이름을 수정하세요.');
+   const version=target.profileVersion??1;
+   if(!Number.isSafeInteger(version)||version<1||version>=2147483647||change.version!==version||change.previousStudentNo!==target.studentNo)throw Error('학생정보가 변경되었습니다. 최신 정보를 다시 불러오세요.');
+   return {target,version,name:change.name.trim().normalize('NFC')};
+  });
+  if(edits.every(({target,name}:{target:RecordData;name:string})=>target.name===name))return;
+  // Validate every submitted snapshot before changing any member in the batch.
+  for(const {target,version,name} of edits)if(target.name!==name)Object.assign(target,{name,profileVersion:version+1,profileUpdatedAt:now});
  }else if(action==='memberProfile'){
   requireTeacher();const target=s.members.find(m=>m.id===p.uid&&m.role==='student');if(!target)throw Error('학생이 없습니다.');
+  if(target.deletedAt!==undefined)throw Error('삭제한 학생은 먼저 복원하세요.');
   const version=target.profileVersion??1;
   if(!Number.isSafeInteger(version)||version<1||version>=2147483647||p.version!==version||p.previousStudentNo!==target.studentNo)throw Error('학생정보가 변경되었습니다. 최신 정보를 다시 불러오세요.');
   if(s.members.some(m=>m.id!==target.id&&m.role==='student'&&m.studentNo===p.studentNo))throw Error('이미 등록된 학번입니다. 비활성 학생의 학번도 중복 사용할 수 없습니다.');
@@ -170,7 +196,7 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
 export function visible(s:State,uid:string,now=Date.now()):State {
  const m=s.members.find(m=>m.id===uid);if(!m?.active||!['student','teacher'].includes(m.role))throw Error('계정이 비활성화되었습니다.');
  const out=structuredClone(s);
- const profileFields=['id','name','studentNo','role','active','delegations','notifications','profileVersion','profileUpdatedAt'];
+ const profileFields=['id','name','studentNo','role','active','delegations','notifications','profileVersion','profileUpdatedAt','deletedAt'];
  out.members=out.members.map(x=>{const result=Object.fromEntries((m.role==='teacher'||x.id===uid?profileFields:['id','name','role','active']).filter(field=>Object.hasOwn(x,field)).map(field=>[field,x[field]]));if(Object.hasOwn(result,'notifications'))result.notifications=typeof x.notifications?.enabled==='boolean'?{enabled:x.notifications.enabled}:{};return result;});
  if(m.role==='teacher')return out;
  for(const table of ['lots','events','requests','attempts','exams','inbox'] as const)out[table]=out[table].filter(x=>x.uid===uid);

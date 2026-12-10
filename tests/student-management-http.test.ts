@@ -1,0 +1,139 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {decodeJwt,exportJWK,exportPKCS8,generateKeyPair,SignJWT} from 'jose';
+import worker from '../worker/index';
+import {decode,encode} from '../worker/store';
+import {digest,pinPassword} from '../worker/credentials';
+import {HISTORY_TABLES} from '../worker/state-repository';
+import {seed} from '../src/seed';
+import {syntheticPhoto} from './helpers/exam-photo-fixture';
+
+/** All identities, credentials, JWT keys and database requests here are synthetic. */
+test('student management HTTP keeps credential changes private, revokes old sessions and preserves untouched logins',async()=>{
+ const original=globalThis.fetch;
+ const {privateKey,publicKey}=await generateKeyPair('RS256',{extractable:true});
+ const jwk={...await exportJWK(publicKey),kid:'student-management-fixture',alg:'RS256',use:'sig'};
+ const project='demo-student-management',classId='fixture-class',origin='https://fixture.example';
+ const prefix=`projects/${project}/databases/(default)/documents/`,statePath=`classes/${classId}/private/state`;
+ type Doc={fields:any;updateTime:string};
+ const docs=new Map<string,Doc>(),reads:string[]=[];let version=0,commits=0,passwordCalls=0,lookups=0;
+ let authLookupHook:((uid:string)=>void)|undefined;
+ const set=(path:string,value:unknown)=>docs.set(prefix+path,{fields:encode(value).mapValue.fields,updateTime:String(++version)});
+ const get=(path:string)=>{const document=docs.get(prefix+path);return document?decode({mapValue:{fields:document.fields}}):null;};
+ const main=()=>get(statePath);
+ const state=seed();for(const table of HISTORY_TABLES)state[table]=[];set(statePath,state);
+ const pepper='synthetic-only-pepper-'.repeat(3);
+ const pinPaths=new Map<string,string>(),authPasswords=new Map<string,{uid:string;password:string}>();
+ for(const [uid,number,salt,pin] of [['student1','01101','a'.repeat(32),'2468'],['student2','01102','b'.repeat(32),'1357']]){
+  const path=`classes/${classId}/pinAccounts/${await digest(classId+':'+number)}`;pinPaths.set(uid,path);
+  const email=uid+'@students.wooriban-2027.invalid';
+  set(path,{uid,studentNo:number,active:true,scheme:'firebase-password-v1',salt,authEmail:email,version:1,createdAt:100});
+  authPasswords.set(email,{uid,password:await pinPassword(pin,pepper,salt)});
+ }
+ const authUsers=new Map(['teacher','student1','student2','outsider'].map(uid=>[uid,{localId:uid,validSince:'0',disabled:false}]));
+ globalThis.fetch=async(input,init)=>{
+  const url=String(input);
+  if(url==='https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')return Response.json({keys:[jwk]});
+  if(url==='https://oauth2.googleapis.com/token')return Response.json({access_token:'synthetic-oauth',expires_in:3600});
+  if(url===`https://identitytoolkit.googleapis.com/v1/projects/${project}/accounts:lookup`){
+   lookups++;const uid=JSON.parse(String(init?.body)).localId[0];authLookupHook?.(uid);
+   return Response.json({users:authUsers.has(uid)?[authUsers.get(uid)]:[]});
+  }
+  if(url===`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=synthetic-public-key`){
+   passwordCalls++;const body=JSON.parse(String(init?.body)),account=authPasswords.get(body.email),user=account&&authUsers.get(account.uid);
+   return account&&user&&!user.disabled&&account.password===body.password?Response.json({localId:account.uid}):Response.json({error:{message:'INVALID_LOGIN_CREDENTIALS'}},{status:400});
+  }
+  if(url.startsWith('https://firestore.googleapis.com/')){
+   if(url.endsWith(':runQuery')){
+    const q=JSON.parse(String(init?.body)).structuredQuery,parent=url.slice(url.indexOf('projects/'),-':runQuery'.length),collection=`${parent}/${q.from[0].collectionId}/`;
+    let rows=[...docs.entries()].filter(([name])=>name.startsWith(collection)&&!name.slice(collection.length).includes('/')).map(([name,doc])=>({name,...doc}));
+    const field=(doc:typeof rows[number],path:string):any=>path==='__name__'?doc.name:path.split('.').reduce((value:any,key)=>value?.[key],decode({mapValue:{fields:doc.fields}}));
+    if(q.where){const f=q.where.fieldFilter,value=decode(f.value);rows=rows.filter(doc=>{const actual=field(doc,f.field.fieldPath);return f.op==='EQUAL'?actual===value:f.op==='GREATER_THAN_OR_EQUAL'?actual>=value:f.op==='GREATER_THAN'?actual>value:f.op==='IN'?value.includes(actual):false;});}
+    rows.sort((a,b)=>{for(const order of q.orderBy){const av=field(a,order.field.fieldPath),bv=field(b,order.field.fieldPath);if(av===bv)continue;const sign=av>bv?1:-1;return order.direction==='DESCENDING'?-sign:sign;}return 0;});
+    if(q.startAt){const values=q.startAt.values.map((value:any)=>'referenceValue'in value?value.referenceValue:decode(value));rows=rows.filter(doc=>{for(let i=0;i<q.orderBy.length;i++){const actual=field(doc,q.orderBy[i].field.fieldPath);if(actual===values[i])continue;return q.orderBy[i].direction==='DESCENDING'?actual<values[i]:actual>values[i];}return false;});}
+    return Response.json(rows.slice(0,q.limit).map(document=>({document})));
+   }
+   if(url.endsWith(':batchGet')){
+    const {documents}=JSON.parse(String(init?.body));reads.push(...documents);
+    return Response.json(documents.map((name:string)=>{const doc=docs.get(name);return doc?{found:{name,...doc}}:{missing:name};}).reverse());
+   }
+   if(url.endsWith(':commit')){
+    const {writes}=JSON.parse(String(init?.body));
+    for(const write of writes){const name=write.update?.name||write.verify||write.delete,previous=docs.get(name),condition=write.currentDocument;if(condition&&(condition.exists===false?!!previous:condition.updateTime&&condition.updateTime!==previous?.updateTime))return Response.json({error:{status:'FAILED_PRECONDITION'}},{status:400});}
+    for(const write of writes){if(write.verify)continue;const name=write.update?.name||write.delete;if(write.delete)docs.delete(name);else docs.set(name,{fields:write.update.fields,updateTime:String(++version)});}commits++;return Response.json({});
+   }
+   const name=url.slice(url.indexOf('projects/'));reads.push(name);const doc=docs.get(name);return doc?Response.json({name,...doc}):Response.json({},{status:404});
+  }
+  throw Error('Fixture refuses unexpected service request: '+url.split('?')[0]);
+ };
+ const env={FIREBASE_PROJECT_ID:project,CLASS_ID:classId,ALLOWED_ORIGINS:origin,FIREBASE_WEB_API_KEY:'synthetic-public-key',FIREBASE_SERVICE_ACCOUNT:JSON.stringify({project_id:project,client_email:'synthetic@example.invalid',private_key:await exportPKCS8(privateKey)}),STUDENT_PIN_PEPPER:pepper,PUSH_ENABLED:'true',WEB_PUSH_VAPID_PUBLIC_KEY:'B'+'A'.repeat(86)};
+ const token=async(uid:string,loginRevision?:string,authTime=Math.floor(Date.now()/1000))=>new SignJWT({auth_time:authTime,...(loginRevision?{loginRevision}:{})}).setProtectedHeader({alg:'RS256',kid:jwk.kid}).setIssuer(`https://securetoken.google.com/${project}`).setAudience(project).setSubject(uid).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+ async function request(route:string,uid:string|null,body:Record<string,unknown>,revision?:string){
+  const headers:Record<string,string>={'Content-Type':'application/json',Origin:origin};if(uid)headers.Authorization='Bearer '+await token(uid,revision);
+  return worker.fetch(new Request('https://synthetic-api.example/'+route,{method:'POST',headers,body:JSON.stringify({classId,...body})}),env);
+ }
+ const portal=(uid:string|null,action:string,p:object={},revision?:string,key:string=crypto.randomUUID())=>request('portal',uid,{action,p,key,clientVersion:2},revision);
+ const login=(studentNo:string,pin:string)=>request('studentLogin',null,{studentNo,pin});
+ const pinReads=()=>reads.filter(path=>path.includes('/pinAccounts/')).length;
+ const resetPayload={uid:'student1',version:1,previousStudentNo:'01101',newPin:'8652'};
+ const deviceId='11111111-2222-4333-8444-555555555555';
+ try{
+  // Rejected changes are checked before reading any private credential document.
+  let before=commits,privateReads=pinReads();
+  assert.equal((await request('studentPassword',null,{p:resetPayload,key:'anonymous-reset'})).status,401);
+  assert.equal((await request('studentPassword','student2',{p:resetPayload,key:'self-reset'})).status,400);
+  const malformed=await request('studentPassword','teacher',{p:{...resetPayload,newPin:'12345'},key:'invalid-reset'});assert.equal(malformed.status,400);assert.doesNotMatch(JSON.stringify(await malformed.json()),/12345|newPin/);
+  assert.equal((await portal('teacher','memberPassword',{uid:'student1',version:1,previousStudentNo:'01101',loginRevision:'a'.repeat(64)},undefined,'direct-internal')).status,400);
+  assert.equal((await portal('teacher','memberDelete',{uid:'student1',version:1,previousStudentNo:'01101',loginRevision:'a'.repeat(64)},undefined,'forged-membership')).status,400);
+  assert.equal(commits,before);assert.equal(pinReads(),privateReads);
+
+  // Existing students retain their original verification path until individually changed.
+  const legacyLogin=await login('01101','2468');assert.equal(legacyLogin.status,200);assert.equal(decodeJwt((await legacyLogin.json() as any).token).claims,undefined);
+  assert.equal(passwordCalls,1);
+  const oldOther=structuredClone(get(pinPaths.get('student2')!));
+  const photo=syntheticPhoto();assert.equal((await portal('student1','exam',{typeId:'electrical-technician',date:'2099-01-01',start:'10:00',periodStart:1,periodEnd:3,photoUpload:photo},undefined,'before-reset-exam')).status,200);
+  const oldState:any=await(await portal('student1','readState')).json(),exam=oldState.exams[0];assert.ok(exam?.attachment);
+  const registryPath=`classes/${classId}/pushUsers/${await digest('student1')}`;
+  set(registryPath,{devices:[{deviceId,token:'synthetic-device-token-'.repeat(3),createdAt:100,lastSeenAt:Date.now()}],updatedAt:100});
+
+  before=commits;
+  const reset=await request('studentPassword','teacher',{p:resetPayload,key:'teacher-reset'});assert.equal(reset.status,200,JSON.stringify(await reset.clone().json()));assert.deepEqual(await reset.json(),{ok:true});assert.equal(commits,before+1,'PIN verifier, class revision and device purge share one commit');
+  const changed=get(pinPaths.get('student1')!),student=main().members.find((member:any)=>member.id==='student1');
+  assert.equal(changed.scheme,'pin-hmac-v2');assert.equal(changed.loginRevision,student.loginRevision);assert.match(changed.loginRevision,/^[a-f0-9]{64}$/);assert.equal(student.profileVersion,2);assert.equal(changed.uid,'student1');assert.deepEqual(get(registryPath).devices,[]);assert.deepEqual(get(pinPaths.get('student2')!),oldOther);
+  assert.equal((await request('studentPassword','teacher',{p:resetPayload,key:'teacher-reset'})).status,200);assert.equal(commits,before+1);
+  assert.equal((await request('studentPassword','teacher',{p:{...resetPayload,newPin:'9753'},key:'teacher-reset'})).status,400);assert.equal(commits,before+1);
+  for(const [name,document] of docs){
+   if(name.includes('/pinAccounts/'))continue;
+   const serialized=JSON.stringify(decode({mapValue:{fields:document.fields}}));
+   assert.doesNotMatch(serialized,/"newPin"|"8652"|"9753"|"verifier"|"salt"|synthetic-only-pepper/,'Secret-free state/audit/receipt: '+name);
+  }
+
+  // Neither old app sessions nor old PINs can regain the changed student's access.
+  for(const [action,p] of [['readState',{}],['readHistory',{table:'exams',limit:25}],['readExamPhoto',{examId:exam.id}]] as const){const response=await portal('student1',action,p);assert.equal(response.status,401,action);assert.equal(response.headers.get('Cache-Control'),'no-store');}
+  assert.equal((await request('pushDevice','student1',{action:'register',deviceId,token:'synthetic-new-device-token-'.repeat(3)})).status,401);
+  const beforeV2Passwords=passwordCalls,beforeV2Lookups=lookups;
+  assert.equal((await login('01101','2468')).status,401);assert.equal(passwordCalls,beforeV2Passwords);
+  const updatedLogin=await login('01101','8652');assert.equal(updatedLogin.status,200);const newCustom=decodeJwt((await updatedLogin.json() as any).token),revision=(newCustom.claims as any).loginRevision;assert.equal(revision,student.loginRevision);assert.equal(passwordCalls,beforeV2Passwords);assert.ok(lookups>beforeV2Lookups);
+  assert.equal((await portal('student1','readState',{},revision)).status,200);assert.equal((await portal('student1','readHistory',{table:'exams',limit:25},revision)).status,200);
+  const readPhoto=await portal('student1','readExamPhoto',{examId:exam.id,expectedAttachmentId:exam.attachment.id},revision);assert.equal(readPhoto.status,200);assert.deepEqual(await readPhoto.json(),photo);
+  assert.equal((await request('pushDevice','student1',{action:'register',deviceId,token:'synthetic-fresh-device-token-'.repeat(3)},revision)).status,200);
+
+  authUsers.get('student1')!.disabled=true;assert.equal((await login('01101','8652')).status,401);authUsers.get('student1')!.disabled=false;
+  assert.equal(passwordCalls,beforeV2Passwords,'V2 never calls password update or signInWithPassword');
+
+  // A simultaneous credential reset during Auth lookup invalidates a prior verifier snapshot.
+  authLookupHook=uid=>{if(uid!=='student1')return;authLookupHook=undefined;const value=main(),member=value.members.find((item:any)=>item.id===uid);member.loginRevision='e'.repeat(64);set(statePath,value);set(pinPaths.get(uid)!,{...get(pinPaths.get(uid)!),version:changed.version+1,loginRevision:member.loginRevision});};
+  assert.equal((await login('01101','8652')).status,401,'Fresh class/account references must agree after verification');
+
+  // Archiving/restoring an untouched legacy student reuses their account and adds a session revision.
+  const beforeStudent2Passwords=passwordCalls;
+  assert.equal((await login('01102','1357')).status,200);assert.equal(passwordCalls,beforeStudent2Passwords+1);
+  const archive={uid:'student2',version:1,previousStudentNo:'01102'};
+  assert.equal((await portal('teacher','memberDelete',archive,undefined,'delete-legacy')).status,200);assert.equal((await login('01102','1357')).status,401);
+  assert.equal((await portal('teacher','memberRestore',{...archive,version:2},undefined,'restore-legacy')).status,200);
+  const restored=await login('01102','1357');assert.equal(restored.status,200);const restoredClaims=decodeJwt((await restored.json() as any).token).claims as any;
+  assert.equal(restoredClaims.loginRevision,main().members.find((member:any)=>member.id==='student2').loginRevision);assert.equal(get(pinPaths.get('student2')!).scheme,'firebase-password-v1');assert.equal(get(pinPaths.get('student2')!).salt,oldOther.salt);
+  assert.equal((await portal('student2','readState')).status,401);assert.equal((await portal('student2','readState',{},restoredClaims.loginRevision)).status,200);
+  authUsers.get('student2')!.validSince=String(Math.floor(Date.now()/1000)+60);assert.equal((await portal('student2','readState',{},restoredClaims.loginRevision)).status,401,'Firebase revocation still applies in addition to application revisions');
+ }finally{globalThis.fetch=original;}
+});

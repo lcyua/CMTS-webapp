@@ -5,9 +5,14 @@ import {loadDemoSession,saveDemoSession,clearDemoSession} from './session';
 import {State,command,visible} from './domain';import {seed} from './seed';
 import {createPushClient} from './push';
 import type {HistoryPage,HistoryTable} from './history';
+import {validateStudentPasswordInput} from './student-password';
+import {clearRejectedSession} from './session-expiry';
 import {validateExamPhoto,type PhotoUpload,type ExamAttachment} from './exam-photo';
 const env={env:import.meta.env};export const live=!!env.env.VITE_FIREBASE_PROJECT_ID;
 let demo=seed();export let currentUid='';
+const demoPinVerifiers=new Map<string,string>();
+const demoSecret=Array.from(crypto.getRandomValues(new Uint8Array(32)),byte=>byte.toString(16).padStart(2,'0')).join('');
+async function demoDigest(value:unknown){const result=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([demoSecret,value])));return Array.from(new Uint8Array(result),byte=>byte.toString(16).padStart(2,'0')).join('');}
 const demoExamPhotos=new Map<string,{uid:string;examId:string;photo:PhotoUpload}>();
 const demoListeners=new Set<()=>void>();
 function setDemoUser(uid:string,remember:boolean){saveDemoSession(uid,remember);currentUid=uid;demoListeners.forEach(f=>f());}
@@ -21,12 +26,17 @@ async function invoke<T=any>(name:string,data:object):Promise<{data:T}>{
  if(!base){if(!fn)throw Error('서버 연결 설정이 없습니다.');return await httpsCallable<object,T>(fn,name)(data);}
  if(!/^https:\/\//.test(base))throw Error('안전한 서버 주소가 필요합니다.');
  const headers:Record<string,string>={'Content-Type':'application/json'};
- if(auth?.currentUser)headers.Authorization=`Bearer ${await auth.currentUser.getIdToken()}`;
+ const requestingUser=auth?.currentUser||null,requestingToken=requestingUser?await requestingUser.getIdToken():undefined;
+ if(requestingToken)headers.Authorization=`Bearer ${requestingToken}`;
  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),20000);
  try{
   let response:Response;
   try{response=await fetch(`${base.replace(/\/$/,'')}/${name}`,{method:'POST',headers,body:JSON.stringify(data),signal:controller.signal});}catch{throw Error('서버에 연결하지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.');}
   const result=await response.json().catch(()=>null);
+  if(response.status===401&&['portal','pushDevice','studentPassword'].includes(name)){
+   await clearRejectedSession(requestingUser,requestingToken,{currentUser:()=>auth?.currentUser||null,currentToken:user=>user.getIdToken(),pause:()=>push.pause(),signOut:()=>auth?signOut(auth):Promise.resolve()});
+   if(!auth?.currentUser)currentUid='';
+  }
   if(!response.ok)throw Error(typeof result?.error==='string'?result.error:'서버 요청에 실패했습니다. 잠시 뒤 다시 시도해 주세요.');
   if(result===null)throw Error('서버 응답을 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
   return {data:result as T};
@@ -53,6 +63,11 @@ export async function send(action:string,p:Record<string,any>,key=crypto.randomU
  if(fn)await invoke('portal',{classId,action,p,key});
  else{
   const source=demo,actor=currentUid,next=structuredClone(source);let payload=p,attachment:ExamAttachment|undefined;
+  if(action==='memberPassword')throw Error('비밀번호 변경은 전용 입력 화면을 이용하세요.');
+  if(action==='memberDelete'||action==='memberRestore'){
+   if(Object.hasOwn(p,'loginRevision'))throw Error('학생 상태 변경 입력을 확인하세요.');
+   payload={...p,loginRevision:await demoDigest([actor,action,key,p])};
+  }
   if(action==='exam'){
    if(p.attachment!==undefined)throw Error('사진은 파일 선택으로 첨부해 주세요.');
    const {photoUpload,...fields}=p;payload=fields;
@@ -77,6 +92,20 @@ export async function send(action:string,p:Record<string,any>,key=crypto.randomU
  if(action==='preferences'&&p.enabled===false)await push.disableAll().catch(()=>{});return refresh();
 }
 
+/** Only the teacher-entered replacement PIN is sent; existing PINs are never retrieved. */
+export async function changeStudentPassword(p:unknown,key:string=crypto.randomUUID()):Promise<State>{
+ validateStudentPasswordInput(p);if(!navigator.onLine)throw Error('오프라인에서는 제출할 수 없습니다.');
+ if(fn)await invoke('studentPassword',{classId,p,key});
+ else{
+  const actor=currentUid,source=demo,next=structuredClone(source);
+  const loginRevision=await demoDigest(['password-change',actor,key,p]),verifier=await demoDigest(['pin',p.uid,p.newPin]);
+  if(currentUid!==actor||demo!==source)throw Error('로그인 상태나 학생정보가 바뀌었습니다. 다시 시도해 주세요.');
+  command(next,actor,'memberPassword',{uid:p.uid,version:p.version,previousStudentNo:p.previousStudentNo,loginRevision},key);
+  demoPinVerifiers.set(p.uid,verifier);demo=next;
+ }
+ return refresh();
+}
+
 /** Photos are fetched explicitly with the current session, never as public URLs. */
 export async function getExamPhoto(examId:string,expectedAttachmentId?:string):Promise<PhotoUpload>{
  const requestingUid=currentUid;if(!requestingUid)throw Error('로그인이 필요합니다.');
@@ -94,7 +123,7 @@ export async function logout(){await push.cleanup().catch(()=>{});if(auth)await 
 
 export async function loginStudent(studentNo:string,pin:string,remember=false):Promise<State>{
  if(!/^\d{1,30}$/.test(studentNo)||!/^\d{4}$/.test(pin))throw Error('학번과 4자리 숫자 비밀번호를 입력하세요.');
- if(!auth||!fn){const student=demo.members.find(m=>m.role==='student'&&m.active&&m.studentNo===studentNo);if(pin!=='2468'||!student)throw Error('데모 학번과 코드 2468을 확인하세요.');setDemoUser(student.id,remember);return refresh();}
+ if(!auth||!fn){const source=demo,student=source.members.find(m=>m.role==='student'&&m.active&&m.deletedAt===undefined&&m.studentNo===studentNo);if(!student)throw Error('데모 학번과 비밀번호를 확인하세요.');const verifier=demoPinVerifiers.get(student.id),matches=verifier?await demoDigest(['pin',student.id,pin])===verifier:pin==='2468';if(!matches||demo!==source)throw Error('데모 학번과 비밀번호를 확인하세요.');setDemoUser(student.id,remember);return refresh();}
  if(auth.currentUser)await push.cleanup().catch(()=>{});
  await setPersistence(auth,remember?browserLocalPersistence:inMemoryPersistence);
  const response=await invoke<{token:string}>('studentLogin',{classId,studentNo,pin});

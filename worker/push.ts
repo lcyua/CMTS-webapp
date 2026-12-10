@@ -2,6 +2,7 @@ import {State} from '../src/domain';
 import {digest} from './credentials';
 import {Conflict,Document,encode,Store} from './store';
 import {findStoredRecord} from './state-repository';
+import {assertLoginRevision} from './student-session';
 
 export const PUSH_DEVICE_LIMIT=5;
 export const PUSH_QUEUE_LIMIT=256;
@@ -20,7 +21,7 @@ const devices=(value:any):Device[]=>Array.isArray(value?.devices)?value.devices.
 function activeMember(state:State,uid:string){const member=state.members.find(m=>m.id===uid&&m.active);if(!member)throw Error('활성 학급 계정이 필요합니다.');return member;}
 
 /** Tokens remain in server-only documents; callers receive counts, never tokens. */
-export async function updatePushDevice(store:Store,classId:string,uid:string,_state:State,input:any,enabled:boolean,now=Date.now()){
+export async function updatePushDevice(store:Store,classId:string,uid:string,_state:State,input:any,enabled:boolean,now=Date.now(),loginRevision?:unknown){
  const action=input?.action;
  if(!['register','unregister','unregisterAll'].includes(action))throw Error('기기 알림 요청을 확인하세요.');
  if(action!=='unregisterAll'&&(typeof input.deviceId!=='string'||!devicePattern.test(input.deviceId)))throw Error('기기 정보를 확인하세요.');
@@ -31,6 +32,7 @@ export async function updatePushDevice(store:Store,classId:string,uid:string,_st
  for(let attempt=0;attempt<8;attempt++){
   const docs=await store.getMany([statePath,path,...(tokenPath?[tokenPath]:[])]),state=store.value(docs[0]) as State|null;
   if(!state)throw Error('학급이 설정되지 않았습니다.');
+  assertLoginRevision(state,uid,loginRevision);
   const member=activeMember(state,uid);
   if(action==='register'&&member.notifications?.enabled===false)throw Error('기기 알림이 꺼져 있습니다.');
   const ownership=tokenPath?store.value(docs[2]):null;

@@ -8,6 +8,9 @@ import {StateRepository,CommandRateLimitError,type HistoryTable,type ExecuteOpti
 import {updatePushDevice,preparePushWrites,pushControlPath,dispatchPush} from './push';
 import {sendOwnPushTest,PushTestError} from './push-test';
 import {submitExam,readExamPhoto} from './exam-attachments';
+import {changeStudentMembership} from './student-membership';
+import {changeStudentPassword,studentCredential,verifyStudentPinV2,STUDENT_PIN_V2} from './student-password';
+import {StudentSessionError} from './student-session';
 interface Env {FIREBASE_PROJECT_ID:string;CLASS_ID:string;ALLOWED_ORIGINS:string;FIREBASE_WEB_API_KEY:string;FIREBASE_SERVICE_ACCOUNT:string;STUDENT_PIN_PEPPER:string;PUSH_ENABLED?:string;WEB_PUSH_VAPID_PUBLIC_KEY?:string}
 function clientPushConfig(env:Env){const key=env.WEB_PUSH_VAPID_PUBLIC_KEY||'';const enabled=env.PUSH_ENABLED==='true'&&/^[A-Za-z0-9_-]{87}$/.test(key);return {enabled,vapidKey:enabled?key:'',defaultReceiving:true};}
 class HttpError extends Error {constructor(readonly status:number,message:string){super(message);}}
@@ -24,11 +27,11 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
  headers['Access-Control-Allow-Headers']='Authorization,Content-Type';headers['Access-Control-Allow-Methods']='POST,OPTIONS';
  const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers});
  if(req.method==='OPTIONS')return new Response(null,{status:204,headers});
- if(new URL(req.url).pathname==='/health')return json({ok:true,service:'wooriban-api',apiVersion:2,configured:!!env.FIREBASE_SERVICE_ACCOUNT&&!!env.STUDENT_PIN_PEPPER,features:{history:true,push:clientPushConfig(env).enabled,examPhotos:true,examCatalog:1}});
+ if(new URL(req.url).pathname==='/health')return json({ok:true,service:'wooriban-api',apiVersion:2,configured:!!env.FIREBASE_SERVICE_ACCOUNT&&!!env.STUDENT_PIN_PEPPER,features:{history:true,push:clientPushConfig(env).enabled,examPhotos:true,examCatalog:1,studentManagement:1}});
  let stage='request';
  try{
   if(req.method!=='POST')throw new HttpError(405,'POST required');
-  const route=new URL(req.url).pathname;if(!['/portal','/studentLogin','/studentLoginOptions','/pushDevice'].includes(route))throw new HttpError(404,'Not found');
+  const route=new URL(req.url).pathname;if(!['/portal','/studentLogin','/studentLoginOptions','/pushDevice','/studentPassword'].includes(route))throw new HttpError(404,'Not found');
   // Bound streamed bodies too, even when Content-Length is missing or false.
   const reader=req.body?.getReader();let size=0;const chunks:Uint8Array[]=[];
   const bodyLimit=route==='/portal'?440*1024:65536;
@@ -48,16 +51,28 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
    const gates=[`loginLimits/account_${id}`,`loginLimits/ip_${await digest(req.headers.get('CF-Connecting-IP')||'unknown')}`];
    let windows:number[];
    try{windows=await store.change(gates,old=>{const next=old.map((v,i)=>({...nextAttempt(v||undefined,now,i===0?5:50),expiresAt:new Date(now+86400000)}));return {values:next,result:next.map(v=>v.start)};});}catch(e){if(e instanceof RateLimitError)throw new HttpError(429,'로그인 시도가 많습니다. 15분 뒤 다시 시도하세요.');throw new UpstreamError('Login availability check failed');}
-   const account=store.value(await store.get(`classes/${env.CLASS_ID}/pinAccounts/${id}`));
-   if(!account?.active||account.scheme!=='firebase-password-v1')throw new HttpError(401,'학번 또는 비밀번호가 일치하지 않습니다.');
-   const password=await pinPassword(pin,env.STUDENT_PIN_PEPPER,account.salt);
-   const check=await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${env.FIREBASE_WEB_API_KEY}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:account.authEmail,password,returnSecureToken:true})});
-   if(check.status>=500||check.status===429)throw new UpstreamError('Authentication unavailable',check.status);const verified=await check.json() as any;if(!check.ok||verified.localId!==account.uid)throw new HttpError(401,'학번 또는 비밀번호가 일치하지 않습니다.');
-   const state=store.value(await store.get(statePath));if(!state?.members.some((m:any)=>m.id===account.uid&&m.active&&m.role==='student'&&m.studentNo===studentNo))throw new HttpError(401,'학번 또는 비밀번호가 일치하지 않습니다.');
-   // signInWithPassword already rejects disabled accounts. Firebase checks again
-   // when the client exchanges the custom token; portal also checks every request.
+   const accountPath=`classes/${env.CLASS_ID}/pinAccounts/${id}`;
+   const account=store.value(await store.get(accountPath));
+   const invalid=()=>new HttpError(401,'학번 또는 비밀번호가 일치하지 않습니다.');
+   if(!account?.active)throw invalid();
+   try{studentCredential(account,account.uid,studentNo);}catch{throw invalid();}
+   if(account.scheme===STUDENT_PIN_V2){
+    if(!await verifyStudentPinV2(pin,env.STUDENT_PIN_PEPPER,account))throw invalid();
+    try{await user(sa,env.FIREBASE_PROJECT_ID,account.uid);}catch(error){if(error instanceof HttpError&&error.status===401)throw invalid();throw error;}
+   }else{
+    const password=await pinPassword(pin,env.STUDENT_PIN_PEPPER,account.salt);
+    const check=await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${env.FIREBASE_WEB_API_KEY}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:account.authEmail,password,returnSecureToken:true})});
+    if(check.status>=500||check.status===429)throw new UpstreamError('Authentication unavailable',check.status);
+    const verified=await check.json() as any;if(!check.ok||verified.localId!==account.uid)throw invalid();
+   }
+   // Re-read both references after verification: a simultaneous reset/archive/rename
+   // cannot mint an accepted session from a stale credential snapshot.
+   const [stateDoc,latestDoc]=await store.getMany([statePath,accountPath]);
+   const state=store.value(stateDoc),latest=store.value(latestDoc),member=state?.members.find((m:any)=>m.id===account.uid&&m.active&&m.deletedAt===undefined&&m.role==='student'&&m.studentNo===studentNo);
+   if(!member||!latest?.active||latest.uid!==account.uid||latest.studentNo!==studentNo||latest.version!==account.version||latest.scheme!==account.scheme||latest.salt!==account.salt||latest.authEmail!==account.authEmail||latest.verifier!==account.verifier||latest.loginRevision!==account.loginRevision)throw invalid();
+   if(account.scheme===STUDENT_PIN_V2&&member.loginRevision!==latest.loginRevision)throw invalid();
    await store.change(gates,old=>({values:old.map((v,i)=>v?.start===windows[i]?{...v,count:Math.max(0,v.count-1)}:v),result:null}));
-   const token=await new SignJWT({uid:account.uid}).setProtectedHeader({alg:'RS256'}).setIssuer(sa.client_email).setSubject(sa.client_email).setAudience('https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit').setIssuedAt().setExpirationTime('5m').sign(await signingKey(sa));
+   const token=await new SignJWT({uid:account.uid,...(member.loginRevision?{claims:{loginRevision:member.loginRevision}}:{})}).setProtectedHeader({alg:'RS256'}).setIssuer(sa.client_email).setSubject(sa.client_email).setAudience('https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit').setIssuedAt().setExpirationTime('5m').sign(await signingKey(sa));
    return json({token});
   }
   stage='authentication';
@@ -65,14 +80,18 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
   let claims;try{claims=(await jwtVerify(bearer.slice(7),jwks,{issuer:`https://securetoken.google.com/${env.FIREBASE_PROJECT_ID}`,audience:env.FIREBASE_PROJECT_ID,algorithms:['RS256']})).payload;}catch{throw new HttpError(401,'다시 로그인하세요.');}
   if(!claims.sub)throw new HttpError(401,'다시 로그인하세요.');const uid=claims.sub,u=await user(sa,env.FIREBASE_PROJECT_ID,uid);
   if(Number(claims.auth_time||0)<Number(u.validSince||0))throw new HttpError(401,'다시 로그인하세요.');
+  const repository=new StateRepository(store,env.CLASS_ID,{uid,loginRevision:claims.loginRevision});
+  if(route==='/studentPassword'){
+   stage='studentPassword';
+   await changeStudentPassword(repository,uid,data.p,data.key,env.STUDENT_PIN_PEPPER);return json({ok:true});
+  }
   if(route==='/pushDevice'){
    stage='pushDevice';
    const state=store.value(await store.get(statePath)) as State|null;if(!state)throw new HttpError(404,'학급이 설정되지 않았습니다.');
-   if(data.action==='test')return json(await sendOwnPushTest(store,env.CLASS_ID,uid,state,data,()=>accessToken(sa),clientPushConfig(env).enabled));
-   return json(await updatePushDevice(store,env.CLASS_ID,uid,state,data,clientPushConfig(env).enabled));
+   if(data.action==='test')return json(await sendOwnPushTest(store,env.CLASS_ID,uid,state,data,()=>accessToken(sa),clientPushConfig(env).enabled,Date.now(),claims.loginRevision));
+   return json(await updatePushDevice(store,env.CLASS_ID,uid,state,data,clientPushConfig(env).enabled,Date.now(),claims.loginRevision));
   }
   const {action,p={},key}=data;
-  const repository=new StateRepository(store,env.CLASS_ID);
   if(action==='readState'){
    stage='readState';
    const state=await repository.readState(uid);
@@ -98,10 +117,12 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
   const pushEnabled=clientPushConfig(env).enabled;
   stage='command';
   const options:ExecuteOptions=pushEnabled?{extraPaths:[pushControlPath(env.CLASS_ID)],plan:async({before,after,docs,now,writeCapacity})=>preparePushWrites(store,env.CLASS_ID,new Set(before.inbox.map(n=>n.id)),after,docs.get(pushControlPath(env.CLASS_ID))||null,now,writeCapacity)}:{};
-  if(action==='exam')await submitExam(repository,uid,p,key,Date.now(),options);
+  if(action==='memberPassword')throw new HttpError(400,'비밀번호 변경은 전용 입력 화면을 이용하세요.');
+  if(action==='memberDelete'||action==='memberRestore')await changeStudentMembership(repository,uid,action,p,key,Date.now(),options);
+  else if(action==='exam')await submitExam(repository,uid,p,key,Date.now(),options);
   else await repository.execute(uid,action,p,key,Date.now(),options);
   return json({ok:true});
- }catch(e){const status=e instanceof HttpError||e instanceof PushTestError?e.status:e instanceof CommandRateLimitError?429:e instanceof UpstreamError||e instanceof TypeError?503:400;if(status>=500)console.error('request_failed',{stage,type:e instanceof TypeError?'TypeError':e instanceof UpstreamError?'UpstreamError':'ServerError',...(e instanceof UpstreamError?{upstreamStatus:e.upstreamStatus,upstreamCode:typeof e.upstreamCode==='string'&&/^[A-Z_]{1,40}$/.test(e.upstreamCode)?e.upstreamCode:undefined}:{})});return json({error:e instanceof PushTestError?e.message:status>=500?'서버 연결을 확인한 뒤 다시 시도하세요.':e instanceof Error?e.message:'처리 실패',...(e instanceof PushTestError?{code:e.code}:{})},status);}
+ }catch(e){const status=e instanceof HttpError||e instanceof PushTestError||e instanceof StudentSessionError?e.status:e instanceof CommandRateLimitError?429:e instanceof UpstreamError||e instanceof TypeError?503:400;if(status>=500)console.error('request_failed',{stage,type:e instanceof TypeError?'TypeError':e instanceof UpstreamError?'UpstreamError':'ServerError',...(e instanceof UpstreamError?{upstreamStatus:e.upstreamStatus,upstreamCode:typeof e.upstreamCode==='string'&&/^[A-Z_]{1,40}$/.test(e.upstreamCode)?e.upstreamCode:undefined}:{})});return json({error:e instanceof PushTestError?e.message:status>=500?'서버 연결을 확인한 뒤 다시 시도하세요.':e instanceof Error?e.message:'처리 실패',...(e instanceof PushTestError?{code:e.code}:{})},status);}
 },async scheduled(_event:unknown,env:Env,ctx:{waitUntil(promise:Promise<unknown>):void}){
  if(!clientPushConfig(env).enabled)return;
  ctx.waitUntil((async()=>{const sa=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT) as ServiceAccount;if(sa.project_id!==env.FIREBASE_PROJECT_ID)throw new UpstreamError('Server project mismatch');const store=new Store(env.FIREBASE_PROJECT_ID,()=>accessToken(sa));await dispatchPush(store,env.CLASS_ID,()=>accessToken(sa),{enabled:true,maxJobs:1,isUserActive:async uid=>{try{await user(sa,env.FIREBASE_PROJECT_ID,uid);return true;}catch(e){if(e instanceof HttpError&&e.status===401)return false;throw e;}}});})());

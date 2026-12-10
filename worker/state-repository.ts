@@ -2,6 +2,7 @@ import {command,visible,type State,type RecordData} from '../src/domain';
 import {Store,Conflict,encode,type Document} from './store';
 import {commandInput} from '../src/validation';
 import {studentProfileOptions} from './student-profile';
+import {assertLoginRevision,StudentSessionError,type StudentSessionContext} from './student-session';
 
 export const HISTORY_TABLES=['audits','events','attempts','lots','inbox','payouts','requests','exams','quizzes','notices'] as const;
 export type HistoryTable=typeof HISTORY_TABLES[number];
@@ -71,7 +72,11 @@ export function partitionState(source:State,classId:string,startSequence=0,gener
 
 export class StateRepository {
  readonly statePath:string;
- constructor(readonly store:Store,readonly classId:string){if(!/^[-a-zA-Z0-9_]{1,80}$/.test(classId))throw Error('학급 ID 오류');this.statePath=`classes/${classId}/private/state`;}
+ constructor(readonly store:Store,readonly classId:string,readonly session?:StudentSessionContext){if(!/^[-a-zA-Z0-9_]{1,80}$/.test(classId))throw Error('학급 ID 오류');this.statePath=`classes/${classId}/private/state`;}
+ authorizeMember(state:State,uid:string){
+  if(this.session){if(this.session.uid!==uid)throw new StudentSessionError();assertLoginRevision(state,uid,this.session.loginRevision);}
+  return member(state,uid);
+ }
  private async receiptPath(uid:string,key:string){return `classes/${this.classId}/commandReceipts/${await hash(JSON.stringify([uid,key]))}`;}
  private async hydrate(state:StoredState,uid:string,action:string,p:RecordData,now:number){
   const generation=state._storage?.generation;const loaded=new Map<HistoryTable,StoredRecord[]>();const add=async(table:HistoryTable,opts:Parameters<typeof query>[2]={},own?:string)=>{const rows=await query(this.store,own?ownerView(this.classId,own,table,generation):primary(this.classId,table,generation),{...opts,complete:opts?.complete??true});const previous=loaded.get(table)||[];const names=new Set(previous.map(r=>r.path));for(const row of rows)if(!names.has(row.path)){previous.push(row);names.add(row.path);}loaded.set(table,previous);};
@@ -96,7 +101,7 @@ export class StateRepository {
   commandInput(action,p,key);const input=JSON.stringify({action,p}),receiptPath=await this.receiptPath(uid,key);
   if(action==='memberProfile')options=await studentProfileOptions(this.store,this.classId,p,options);
   for(let attempt=0;attempt<8;attempt++){
-   const stateDoc=await this.store.get(this.statePath);if(!stateDoc)throw Error('학급이 설정되지 않았습니다.');const source=this.store.value(stateDoc) as StoredState;const me=member(source,uid);if(['points','payout','save','member','memberProfile','examCatalog','notify'].includes(action)&&me.role!=='teacher')throw Error('교사 권한이 필요합니다.');if(['shop','quiz','exam'].includes(action)&&me.role!=='student')throw Error('학생 계정으로 이용하세요.');if(['requestStatus','examStatus'].includes(action)&&p.status!=='cancelled'&&me.role!=='teacher')throw Error('교사 권한이 필요합니다.');const meta:Metadata=structuredClone(source._storage||initialMeta());if(meta.version!==1)throw Error('지원하지 않는 저장소 버전입니다.');const generation=meta.generation;
+   const stateDoc=await this.store.get(this.statePath);if(!stateDoc)throw Error('학급이 설정되지 않았습니다.');const source=this.store.value(stateDoc) as StoredState;const me=this.authorizeMember(source,uid);if(['points','payout','save','member','memberProfile','memberNames','memberDelete','memberRestore','memberPassword','examCatalog','notify'].includes(action)&&me.role!=='teacher')throw Error('교사 권한이 필요합니다.');if(['shop','quiz','exam'].includes(action)&&me.role!=='student')throw Error('학생 계정으로 이용하세요.');if(['requestStatus','examStatus'].includes(action)&&p.status!=='cancelled'&&me.role!=='teacher')throw Error('교사 권한이 필요합니다.');const meta:Metadata=structuredClone(source._storage||initialMeta());if(meta.version!==1)throw Error('지원하지 않는 저장소 버전입니다.');const generation=meta.generation;
    const receiptDoc=await this.store.get(receiptPath),receipt=this.store.value(receiptDoc);if(receipt){if(receipt.actor!==uid||receipt.key!==key||receipt.input!==input)throw Error('동일 요청 키의 입력이 다릅니다.');return {duplicate:true,migrated:0,legacyRemaining:legacyCount(source)};}
    const previousGate=meta.gates?.[uid];const gate=!previousGate||now>=previousGate.start+60000?{start:now,count:0}:{...previousGate};if(gate.count>=30)throw new CommandRateLimitError();gate.count++;(meta.gates??={})[uid]=gate;
    const state=structuredClone(source);const loaded=await this.hydrate(state,uid,action,p,now);const before=structuredClone(state);command(state,uid,action,p,key,now);
@@ -139,7 +144,7 @@ export class StateRepository {
   }throw Error('다른 요청이 처리 중입니다. 잠시 후 다시 시도하세요.');
  }
  async readState(uid:string){
-  const document=await this.store.get(this.statePath);if(!document)throw Error('학급이 설정되지 않았습니다.');const source=this.store.value(document) as StoredState,me=member(source,uid),teacher=me.role==='teacher',state=structuredClone(source),meta=source._storage||initialMeta(),generation=meta.generation;const collection=(table:HistoryTable)=>teacher?primary(this.classId,table,generation):ownerView(this.classId,uid,table,generation);
+  const document=await this.store.get(this.statePath);if(!document)throw Error('학급이 설정되지 않았습니다.');const source=this.store.value(document) as StoredState,me=this.authorizeMember(source,uid),teacher=me.role==='teacher',state=structuredClone(source),meta=source._storage||initialMeta(),generation=meta.generation;const collection=(table:HistoryTable)=>teacher?primary(this.classId,table,generation):ownerView(this.classId,uid,table,generation);
   const add=async(table:HistoryTable,opts:Parameters<typeof query>[2]={})=>{const rows=await query(this.store,collection(table),opts);const ids=new Set(state[table].map(r=>r.id));for(const row of rows)if(!ids.has(row.record.id)){state[table].push(row.record);ids.add(row.record.id);}};
   if((meta.counts.lots||0)>0&&!meta.balances)throw Error('포인트 집계 마이그레이션이 필요합니다.');for(const [target,buckets] of Object.entries(meta.balances||{})){if(!teacher&&target!==uid)continue;for(const [expiresAt,bucket] of Object.entries(buckets))if(Number(expiresAt)>Date.now()||bucket.reserved)state.lots.push({id:`summary_${target}_${expiresAt}`,uid:target,expiresAt:Number(expiresAt),available:bucket.available,reserved:bucket.reserved});}
   await add('requests',{field:'record.status',value:'pending',complete:true});await add('exams',{field:'record.status',value:'pending',complete:true});
@@ -150,7 +155,7 @@ export class StateRepository {
   result.history={counts:Object.fromEntries(HISTORY_TABLES.filter(t=>teacher||PERSONAL.has(t)||t==='lots').map(table=>[table,(!teacher&&table==='notices'?(meta.activeNotices||0):(counts[table]||0))+legacy[table]])),unreadInbox:(meta.unreadInbox[uid]||0)+source.inbox.filter(r=>r.uid===uid&&!r.read).length,legacyRemaining:Object.values(legacy).reduce((n,count)=>n+count,0),recentLimit:RECENT};return result;
  }
  async listHistory(uid:string,table:HistoryTable,cursor?:string|null,limit=25):Promise<HistoryPage>{
-  if(!HISTORY_TABLES.includes(table)||!Number.isInteger(limit)||limit<1||limit>50)throw Error('기록 조회 입력을 확인하세요.');const document=await this.store.get(this.statePath);if(!document)throw Error('학급이 설정되지 않았습니다.');const state=this.store.value(document) as StoredState,me=member(state,uid),teacher=me.role==='teacher';if(!teacher&&!PERSONAL.has(table))throw Error('기록 조회 권한이 없습니다.');const generation=state._storage?.generation;const publicNotice=table==='notices';
+  if(!HISTORY_TABLES.includes(table)||!Number.isInteger(limit)||limit<1||limit>50)throw Error('기록 조회 입력을 확인하세요.');const document=await this.store.get(this.statePath);if(!document)throw Error('학급이 설정되지 않았습니다.');const state=this.store.value(document) as StoredState,me=this.authorizeMember(state,uid),teacher=me.role==='teacher';if(!teacher&&!PERSONAL.has(table))throw Error('기록 조회 권한이 없습니다.');const generation=state._storage?.generation;const publicNotice=table==='notices';
   const keyOrder=!teacher&&publicNotice;
   const revision=legacyCount(state)?document.updateTime:'generation:'+(generation||'legacy');
   let page:{v:number;revision:string;table:string;uid:string;after?:string;afterSequence?:number;offset:number}={v:1,revision,table,uid,offset:0};

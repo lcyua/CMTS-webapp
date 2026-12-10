@@ -1,4 +1,4 @@
-// The short PIN is never a Firebase password or a client-side credential.
+// Legacy v1 derivation: the short PIN is never a Firebase password or a client-side credential.
 // Firebase Auth performs expensive password hashing; only this server can derive its input.
 export async function pinPassword(pin:string,pepper:string,salt:string){
  if(!/^\d{4}$/.test(pin)||pepper.length<32||!/^[a-f0-9]{32}$/.test(salt))throw Error('Invalid credential configuration');

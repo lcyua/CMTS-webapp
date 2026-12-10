@@ -31,12 +31,16 @@ export function strings(value:unknown,label:string,max:number,allowed?:(value:st
 const commandFields:Record<string,readonly string[]>={
  shop:['itemId','date'],requestStatus:['id','status','version','reason'],points:['uid','amount','reason'],payout:['month'],quiz:['choice','version'],
  examCatalog:[],exam:['id','version','typeId','date','start','end','periodStart','periodEnd','attachment'],examStatus:['id','status','version','reason'],plan:['id','version','assignments','labels'],
- save:['table','id','version','data'],member:['uid','active','delegations'],memberProfile:['uid','name','studentNo','previousStudentNo','version'],preferences:['enabled'],notify:['uids','body'],read:['id']
+ save:['table','id','version','data'],member:['uid','active','delegations'],memberProfile:['uid','name','studentNo','previousStudentNo','version'],memberNames:['changes'],memberDelete:['uid','version','previousStudentNo','loginRevision'],memberRestore:['uid','version','previousStudentNo','loginRevision'],memberPassword:['uid','version','previousStudentNo','loginRevision'],preferences:['enabled'],notify:['uids','body'],read:['id']
 };
 export function commandInput(action:unknown,p:unknown,key:unknown):asserts p is RecordData {
  if(typeof action!=='string'||!Object.hasOwn(commandFields,action))throw Error('지원하지 않는 명령입니다.');
  if(typeof key!=='string'||!/^[-a-zA-Z0-9_]{1,120}$/.test(key))throw Error('요청 키를 확인하세요.');
  record(p);fields(p,commandFields[action]);
+ if(['memberDelete','memberRestore','memberPassword'].includes(action)){
+  id(p.uid,'학생');integer(p.version,1,2147483646,'학생정보 버전');
+  if(typeof p.previousStudentNo!=='string'||!/^\d{1,30}$/.test(p.previousStudentNo)||typeof p.loginRevision!=='string'||!/^[a-f0-9]{64}$/.test(p.loginRevision))throw Error('학생 로그인 변경 정보를 확인하세요.');
+ }
  for(const field of ['id','uid','itemId','typeId'])if(p[field]!==undefined&&p[field]!=='')id(p[field]);
  if(p.version!==undefined)integer(p.version,1,2147483647,'버전');
  if(p.reason!==undefined)text(p.reason,'처리 사유',2000,false);
@@ -50,6 +54,16 @@ export function commandInput(action:unknown,p:unknown,key:unknown):asserts p is 
    if(!Array.isArray(p.labels)||p.labels.length<1||p.labels.length>60)throw Error('청소구역은 1~60개까지 설정할 수 있습니다.');
    const labels=p.labels.map((label:unknown)=>text(label,'청소구역 이름',100).trim().normalize('NFC'));
    if(new Set(labels).size!==labels.length)throw Error('청소구역 이름은 중복할 수 없습니다.');
+  }
+ }
+ if(action==='memberNames'){
+  if(!Array.isArray(p.changes)||p.changes.length<1||p.changes.length>60)throw Error('학생 이름은 한 번에 1~60명까지 저장할 수 있습니다.');
+  const uids=new Set<string>();
+  for(const change of p.changes){
+   record(change,'학생 이름 변경');fields(change,['uid','name','version','previousStudentNo'],'학생 이름 변경');
+   id(change.uid,'학생');text(change.name,'학생 이름',100);integer(change.version,1,2147483647,'학생정보 버전');
+   if(typeof change.previousStudentNo!=='string'||!/^\d{1,30}$/.test(change.previousStudentNo))throw Error('학번은 앞자리 0을 포함한 숫자 문자열로 입력하세요.');
+   if(uids.has(change.uid))throw Error('같은 학생을 중복 선택할 수 없습니다.');uids.add(change.uid);
   }
  }
  if(action==='memberProfile'){
