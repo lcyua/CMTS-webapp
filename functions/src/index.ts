@@ -2,6 +2,7 @@ import {initializeApp} from 'firebase-admin/app';
 import {getFirestore} from 'firebase-admin/firestore';
 import {onCall,HttpsError} from 'firebase-functions/v2/https';
 import {State,tables,command,visible} from '../../src/domain';
+import {assertLoginRevision,StudentSessionError} from '../../worker/student-session';
 initializeApp();const db=getFirestore();
 // Pilot adapter: bounded per-class transactions, replace with indexed document queries
 // before production scale. Never expose the server-only state document directly.
@@ -13,14 +14,17 @@ export const portal=onCall({region:'asia-northeast3',maxInstances:5},async req=>
  try{return await db.runTransaction(async tx=>{
  const snap=await tx.get(ref);if(!snap.exists)throw Error('학급이 설정되지 않았습니다.');const s=snap.data() as State;
  const m=s.members.find(m=>m.id===uid);if(!m?.active)throw Error('학급 접근 권한이 없습니다.');
+ assertLoginRevision(s,uid,req.auth!.token.loginRevision);
  if(action==='readState')return visible(s,uid);
+ if(['memberProfile','memberNames','memberDelete','memberRestore','memberPassword','memberPasswordSelf'].includes(action))throw Error('학생 이름·학번 수정은 현재 Workers 서버에서만 지원합니다.');
+ if(action==='readExamPhoto'||action==='exam'&&(p?.attachment!==undefined||p?.photoUpload!==undefined))throw Error('수험표 사진은 현재 Workers 서버에서만 지원합니다.');
  if(typeof key!=='string'||!/^[-a-zA-Z0-9_]{1,120}$/.test(key))throw Error('요청 키 오류');
  command(s,uid,action,p,key);
  // Firestore document maximum is 1 MiB; leave space and fail atomically.
  if(Buffer.byteLength(JSON.stringify(s))>700000)throw Error('시범 운영 데이터 한도입니다. 관리자에게 문의하세요.');
  for(const t of tables)if(!Array.isArray(s[t]))throw Error('학급 데이터 오류');
  tx.set(ref,s);return {ok:true};});
- }catch(e){throw new HttpsError('failed-precondition',e instanceof Error?e.message:'처리 실패');}
+ }catch(e){throw new HttpsError(e instanceof StudentSessionError?'unauthenticated':'failed-precondition',e instanceof Error?e.message:'처리 실패');}
 });
 
 // Student credentials remain server-only. Four-digit code is scoped by class + student number.

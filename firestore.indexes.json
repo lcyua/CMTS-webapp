@@ -1,0 +1,6 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "examAttachments", "fieldPath": "photo.data", "indexes": [] }
+  ]
+}
