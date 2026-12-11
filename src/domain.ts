@@ -149,12 +149,12 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
  }else if(action==='member'){
   requireTeacher();boolean(p.active,'학생 활성 상태');const delegations=strings(p.delegations??[],'편집 권한',2,value=>['seat','cleaning'].includes(value));
   const m=s.members.find(m=>m.id===p.uid&&m.role==='student');if(!m)throw Error('학생이 없습니다.');if(m.deletedAt!==undefined)throw Error('삭제한 학생은 학생 관리에서 먼저 복원하세요.');m.active=p.active;m.delegations=[...delegations];
- }else if(action==='memberDelete'||action==='memberRestore'||action==='memberPassword'){
-  requireTeacher();const target=s.members.find(m=>m.id===p.uid&&m.role==='student');if(!target)throw Error('학생이 없습니다.');
+ }else if(action==='memberDelete'||action==='memberRestore'||action==='memberPassword'||action==='memberPasswordSelf'){
+  if(action==='memberPasswordSelf'){requireStudent();if(p.uid!==actor)throw Error('본인 PIN만 변경할 수 있습니다.');}else requireTeacher();const target=s.members.find(m=>m.id===p.uid&&m.role==='student');if(!target)throw Error('학생이 없습니다.');
   const version=target.profileVersion??1;
   if(!Number.isSafeInteger(version)||version<1||version>=2147483647||p.version!==version||p.previousStudentNo!==target.studentNo)throw Error('학생정보가 변경되었습니다. 최신 정보를 다시 불러오세요.');
   if(action==='memberRestore'?(target.deletedAt===undefined):(target.deletedAt!==undefined))throw Error(action==='memberRestore'?'삭제 목록의 학생만 복원할 수 있습니다.':'삭제한 학생은 먼저 복원하세요.');
-  if(action==='memberPassword'&&!target.active)throw Error('활성 학생의 비밀번호만 변경할 수 있습니다.');
+  if(['memberPassword','memberPasswordSelf'].includes(action)&&!target.active)throw Error('활성 학생의 비밀번호만 변경할 수 있습니다.');
   const plans=action==='memberDelete'?s.plans.filter(plan=>plan.assignments.includes(target.id)).map(plan=>({plan,version:integer(plan.version??1,1,2147483646,'배치 버전'),before:structuredClone(plan)})):[];
   const roles=action==='memberDelete'?s.roles.filter(role=>role.uids.includes(target.id)).map(role=>({role,version:integer(role.version??1,1,2147483646,'역할 버전')})):[];
   for(const {plan,version,before} of plans){add('audits',{action:'planRevision',planId:plan.id,before,actor,at:now});plan.assignments=plan.assignments.map((uid:string)=>uid===target.id?'':uid);plan.version=version+1;plan.updatedAt=now;}

@@ -31,13 +31,13 @@ export function strings(value:unknown,label:string,max:number,allowed?:(value:st
 const commandFields:Record<string,readonly string[]>={
  shop:['itemId','date'],requestStatus:['id','status','version','reason'],points:['uid','amount','reason'],payout:['month'],quiz:['choice','version'],
  examCatalog:[],exam:['id','version','typeId','date','start','end','periodStart','periodEnd','attachment'],examStatus:['id','status','version','reason'],plan:['id','version','assignments','labels'],
- save:['table','id','version','data'],member:['uid','active','delegations'],memberProfile:['uid','name','studentNo','previousStudentNo','version'],memberNames:['changes'],memberDelete:['uid','version','previousStudentNo','loginRevision'],memberRestore:['uid','version','previousStudentNo','loginRevision'],memberPassword:['uid','version','previousStudentNo','loginRevision'],preferences:['enabled'],notify:['uids','body'],read:['id']
+ save:['table','id','version','data'],member:['uid','active','delegations'],memberProfile:['uid','name','studentNo','previousStudentNo','version'],memberNames:['changes'],memberDelete:['uid','version','previousStudentNo','loginRevision'],memberRestore:['uid','version','previousStudentNo','loginRevision'],memberPassword:['uid','version','previousStudentNo','loginRevision'],memberPasswordSelf:['uid','version','previousStudentNo','loginRevision'],preferences:['enabled'],notify:['uids','body'],read:['id']
 };
 export function commandInput(action:unknown,p:unknown,key:unknown):asserts p is RecordData {
  if(typeof action!=='string'||!Object.hasOwn(commandFields,action))throw Error('지원하지 않는 명령입니다.');
  if(typeof key!=='string'||!/^[-a-zA-Z0-9_]{1,120}$/.test(key))throw Error('요청 키를 확인하세요.');
  record(p);fields(p,commandFields[action]);
- if(['memberDelete','memberRestore','memberPassword'].includes(action)){
+ if(['memberDelete','memberRestore','memberPassword','memberPasswordSelf'].includes(action)){
   id(p.uid,'학생');integer(p.version,1,2147483646,'학생정보 버전');
   if(typeof p.previousStudentNo!=='string'||!/^\d{1,30}$/.test(p.previousStudentNo)||typeof p.loginRevision!=='string'||!/^[a-f0-9]{64}$/.test(p.loginRevision))throw Error('학생 로그인 변경 정보를 확인하세요.');
  }

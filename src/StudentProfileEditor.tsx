@@ -1,4 +1,4 @@
-import React,{useId,useRef,useState} from 'react';
+import React,{useEffect,useId,useRef,useState} from 'react';
 import type {RecordData,State} from './domain';
 import {commandInput} from './validation';
 import {parseStudentNames,type StudentNameImport} from './student-names-import';
@@ -7,18 +7,20 @@ import './student-profile-editor.css';
 type Snapshot={uid:string;name:string;previousStudentNo:string;version:number};
 type Editor={snapshot:Snapshot;name:string;studentNo:string};
 type NameDraft={snapshot:Snapshot;name:string};
-type Props={s:State;busy:boolean;save:(payload:RecordData)=>Promise<boolean>;saveNames?:(payload:RecordData)=>Promise<boolean>;remove?:(payload:RecordData)=>Promise<boolean>;restore?:(payload:RecordData)=>Promise<boolean>;changePassword?:(payload:RecordData,key:string)=>Promise<boolean>};
+type Props={s:State;busy:boolean;save:(payload:RecordData)=>Promise<boolean>;saveNames?:(payload:RecordData)=>Promise<boolean>;remove?:(payload:RecordData)=>Promise<boolean>;restore?:(payload:RecordData)=>Promise<boolean>;changePassword?:(payload:RecordData,key:string)=>Promise<boolean>;revealPin?:(payload:{uid:string;version:number;previousStudentNo:string})=>Promise<{available:boolean;pin?:string}>};
+type PinView={snapshot:Snapshot;loading:boolean;pin?:string;unavailable?:boolean;error?:string};
 const normalized=(name:string)=>name.trim().normalize('NFC');
 const deleted=(member:RecordData)=>Object.hasOwn(member,'deletedAt');
 const snapshotOf=(member:RecordData):Snapshot=>({uid:String(member.id),name:String(member.name||''),previousStudentNo:String(member.studentNo||''),version:Number(member.profileVersion??1)});
 const sameVersion=(member:RecordData|undefined,snapshot:Snapshot)=>Boolean(member&&!deleted(member)&&(member.profileVersion??1)===snapshot.version&&member.studentNo===snapshot.previousStudentNo);
 
-/** Management forms never request or display an existing password. */
-export function StudentProfileEditor({s,busy,save,saveNames,remove,restore,changePassword}:Props){
+/** PINs are shown only after an explicit teacher request and are never persisted by this form. */
+export function StudentProfileEditor({s,busy,save,saveNames,remove,restore,changePassword,revealPin}:Props){
  const headingId=useId(),[filter,setFilter]=useState(''),[showDeleted,setShowDeleted]=useState(false),[editor,setEditor]=useState<Editor|null>(null);
  const [nameDrafts,setNameDrafts]=useState<Record<string,NameDraft>>({}),[pasted,setPasted]=useState(''),[preview,setPreview]=useState<StudentNameImport[]>([]);
  const [password,setPassword]=useState<Snapshot|null>(null),[newPin,setNewPin]=useState(''),[confirmPin,setConfirmPin]=useState('');
  const retry=useRef<{uid:string;version:number;studentNo:string;newPin:string;key:string}|null>(null);
+ const [pinView,setPinView]=useState<PinView|null>(null),pinRequest=useRef(0);
  const [submitting,setSubmitting]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
  const students=s.members.filter(member=>member.role==='student'),byUid=new Map(students.map(member=>[member.id,member]));
  const shown=students.filter(member=>(showDeleted||!deleted(member))&&(!filter||`${member.studentNo} ${member.name}`.includes(filter)));
@@ -31,9 +33,30 @@ export function StudentProfileEditor({s,busy,save,saveNames,remove,restore,chang
  const previewChanges=preview.filter(row=>normalized(String(byUid.get(row.uid)?.name||''))!==row.name);
  const disabled=busy||submitting,individualOpen=Boolean(editor||password);
  const hasDraft=dirty||changedNames.length>0||Boolean(password&&(newPin||confirmPin))||Boolean(pasted.trim());
+ const visiblePin=pinView&&sameVersion(byUid.get(pinView.snapshot.uid),pinView.snapshot)&&byUid.get(pinView.snapshot.uid)?.active?pinView:null;
+ function hidePin(){pinRequest.current++;setPinView(null);}
+ useEffect(()=>{
+  const hide=()=>{pinRequest.current++;setPinView(null);};
+  window.addEventListener('blur',hide);document.addEventListener('visibilitychange',hide);
+  return()=>{pinRequest.current++;window.removeEventListener('blur',hide);document.removeEventListener('visibilitychange',hide);};
+ },[]);
+ useEffect(()=>{if(pinView&&!visiblePin)hidePin();},[s.members,pinView,visiblePin]);
+ useEffect(()=>{if(!pinView?.pin)return;const timer=window.setTimeout(hidePin,20000);return()=>window.clearTimeout(timer);},[pinView]);
  function clearNotice(){setError('');setMessage('');}
  function clearPassword(){setPassword(null);setNewPin('');setConfirmPin('');retry.current=null;}
- function clearWork(){setEditor(null);setNameDrafts({});setPasted('');setPreview([]);clearPassword();clearNotice();}
+ function clearWork(){hidePin();setEditor(null);setNameDrafts({});setPasted('');setPreview([]);clearPassword();clearNotice();}
+ async function viewPin(member:RecordData){
+  if(disabled||!revealPin||!member.active||deleted(member))return;
+  const snapshot=snapshotOf(member),request=++pinRequest.current;
+  setPinView({snapshot,loading:true});
+  try{
+   const result=await revealPin({uid:snapshot.uid,version:snapshot.version,previousStudentNo:snapshot.previousStudentNo});
+   if(request!==pinRequest.current)return;
+   if(result.available&&typeof result.pin==='string'&&/^\d{4}$/.test(result.pin))setPinView({snapshot,loading:false,pin:result.pin});
+   else if(result.available)throw Error('PIN 응답을 확인하지 못했습니다. 다시 시도해 주세요.');
+   else setPinView({snapshot,loading:false,unavailable:true});
+  }catch(cause){if(request===pinRequest.current)setPinView({snapshot,loading:false,error:cause instanceof Error?cause.message:'PIN을 확인하지 못했습니다.'});}
+ }
  function discardForAction(){return !hasDraft||window.confirm('작성 중인 이름·학생정보·비밀번호 입력을 취소하고 다른 작업을 진행할까요?');}
  function open(member:RecordData){
   if(disabled||deleted(member)||!discardForAction())return;
@@ -110,10 +133,10 @@ export function StudentProfileEditor({s,busy,save,saveNames,remove,restore,chang
  }
  function closeIndividual(){if(!discardForAction())return;setEditor(null);clearPassword();clearNotice();}
  return <section className="student-profile-editor" aria-labelledby={headingId}><h2 id={headingId}>학생 관리</h2>
- <p className="hint">여러 학생의 이름을 입력란에서 고친 뒤 한 번에 저장할 수 있습니다. 학번·비밀번호 변경과 학생 삭제는 선택한 학생에게만 적용됩니다. 기존 비밀번호는 조회하지 않습니다.</p>
+ <p className="hint">여러 학생의 이름을 입력란에서 고친 뒤 한 번에 저장할 수 있습니다. 학번·비밀번호 변경과 학생 삭제는 선택한 학생에게만 적용됩니다. 현재 PIN은 ‘현재 PIN 보기’를 누른 교사에게만 잠시 표시됩니다. 기존 PIN은 학생이 새 화면에서 로그인하거나 PIN을 변경한 뒤부터 확인할 수 있습니다.</p>
  <div className="student-management-toolbar"><label>학생 찾기<input type="search" value={filter} onChange={event=>setFilter(event.target.value)} placeholder="이름 또는 학번"/></label><label className="student-deleted-toggle"><input type="checkbox" checked={showDeleted} onChange={event=>setShowDeleted(event.target.checked)}/>삭제한 학생 표시</label></div>
  <form onSubmit={event=>void submitNames(event)}>
- <div className="student-profile-table"><table><thead><tr><th scope="col">학번</th><th scope="col">이름 · 여러 명 수정 가능</th><th scope="col">상태</th><th scope="col">개별 관리</th></tr></thead><tbody>{shown.map(member=><tr key={member.id} className={deleted(member)?'student-row-deleted':nameDrafts[member.id]?'student-row-editing':''}><td>{member.studentNo}</td><td>{deleted(member)?member.name:<input aria-label={`${member.studentNo} ${member.name} 이름`} value={nameDrafts[member.id]?.name??String(member.name||'')} maxLength={100} disabled={disabled||individualOpen||!saveNames} onChange={event=>changeName(member,event.target.value)} autoComplete="off"/>}</td><td>{deleted(member)?'삭제됨':member.active?'활성':'비활성'}</td><td><div className="student-row-actions">{deleted(member)?<button type="button" className="secondary" disabled={disabled||!restore} onClick={()=>void changeStatus(member,true)}>복원</button>:<><button type="button" className="secondary" disabled={disabled} aria-label={`${member.name} 이름·학번 수정`} onClick={()=>open(member)}>학번·개별 수정</button><button type="button" className="secondary" disabled={disabled||!changePassword||!member.active} title={!member.active?'학생을 활성화한 뒤 비밀번호를 변경할 수 있습니다.':undefined} onClick={()=>openPassword(member)}>비밀번호 변경</button><button type="button" className="secondary student-delete" disabled={disabled||!remove} onClick={()=>void changeStatus(member,false)}>학생 삭제</button></>}</div></td></tr>)}</tbody></table></div>
+ <div className="student-profile-table"><table><thead><tr><th scope="col">학번</th><th scope="col">이름 · 여러 명 수정 가능</th><th scope="col">상태</th><th scope="col">개별 관리</th></tr></thead><tbody>{shown.map(member=><tr key={member.id} className={deleted(member)?'student-row-deleted':nameDrafts[member.id]?'student-row-editing':''}><td>{member.studentNo}</td><td>{deleted(member)?member.name:<input aria-label={`${member.studentNo} ${member.name} 이름`} value={nameDrafts[member.id]?.name??String(member.name||'')} maxLength={100} disabled={disabled||individualOpen||!saveNames} onChange={event=>changeName(member,event.target.value)} autoComplete="off"/>}</td><td>{deleted(member)?'삭제됨':member.active?'활성':'비활성'}</td><td><div className="student-row-actions">{deleted(member)?<button type="button" className="secondary" disabled={disabled||!restore} onClick={()=>void changeStatus(member,true)}>복원</button>:<><button type="button" className="secondary" disabled={disabled} aria-label={`${member.name} 이름·학번 수정`} onClick={()=>open(member)}>학번·개별 수정</button><button type="button" className="secondary" disabled={disabled||!changePassword||!member.active} title={!member.active?'학생을 활성화한 뒤 비밀번호를 변경할 수 있습니다.':undefined} onClick={()=>openPassword(member)}>비밀번호 변경</button><button type="button" className="secondary" disabled={disabled||!revealPin||!member.active||Boolean(pinView?.loading)} aria-label={`${member.name} 현재 PIN 보기`} onClick={()=>void viewPin(member)}>현재 PIN 보기</button><button type="button" className="secondary student-delete" disabled={disabled||!remove} onClick={()=>void changeStatus(member,false)}>학생 삭제</button></>}</div></td></tr>)}</tbody></table></div>
  {!shown.length&&<p>표시할 학생이 없습니다.</p>}
  {namesStale&&<p className="error" role="alert">이름을 작성하는 동안 학생정보가 바뀌었습니다. 변경 내용을 확인한 뒤 취소하고 최신 정보로 다시 입력하세요.</p>}
  <div className="student-bulk-actions"><button type="submit" disabled={disabled||individualOpen||!saveNames||!changedNames.length||namesStale}>{submitting?'저장 중…':`변경한 이름 ${changedNames.length}명 모두 저장`}</button><button type="button" className="secondary" disabled={disabled||(!Object.keys(nameDrafts).length&&!pasted)} onClick={cancelNames}>이름 변경 취소</button></div>
@@ -126,7 +149,8 @@ export function StudentProfileEditor({s,busy,save,saveNames,remove,restore,chang
  <h3>{editor.snapshot.name} 학생정보 수정</h3><label>이름<input name="studentName" value={editor.name} maxLength={100} required disabled={disabled} onChange={event=>{setEditor({...editor,name:event.target.value});clearNotice();}} autoComplete="off"/></label><label>학번<input name="studentNumber" value={editor.studentNo} inputMode="numeric" pattern="[0-9]{1,30}" maxLength={30} required disabled={disabled} onChange={event=>{setEditor({...editor,studentNo:event.target.value});clearNotice();}} autoComplete="off"/><small>앞자리 0을 포함해 입력하세요. 삭제·비활성 학생을 포함해 다른 학생의 학번은 사용할 수 없습니다.</small></label>
  {stale&&<p className="error" role="alert">학생정보가 바뀌었거나 학생이 삭제됐습니다. 작성 내용을 확인하고 최신 정보를 불러오세요.</p>}
  <div className="actions"><button type="submit" disabled={disabled||stale||!dirty}>학생정보 저장</button><button type="button" className="secondary" disabled={disabled||!current||deleted(current)} onClick={()=>current&&open(current)}>최신 정보 불러오기</button><button type="button" className="secondary" disabled={disabled} onClick={closeIndividual}>닫기</button></div></form>}
- {password&&<form className="student-password-form" method="post" autoComplete="off" onSubmit={event=>void submitPassword(event)}><h3>{password.previousStudentNo} {password.name} 비밀번호 변경</h3><p className="hint">이 학생의 4자리 비밀번호만 변경합니다. 기존 비밀번호는 표시하지 않으며 기존 로그인·기기 알림 연결은 종료됩니다.</p><label>새 비밀번호<input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} minLength={4} value={newPin} required disabled={disabled} autoComplete="new-password" onChange={event=>{if(event.target.value!==newPin)retry.current=null;setNewPin(event.target.value);clearNotice();}}/></label><label>새 비밀번호 확인<input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} minLength={4} value={confirmPin} required disabled={disabled} autoComplete="new-password" onChange={event=>{setConfirmPin(event.target.value);clearNotice();}}/></label>{passwordStale&&<p className="error" role="alert">학생정보나 활성 상태가 바뀌었습니다. 입력 내용을 확인하고 학생을 다시 선택해 주세요.</p>}<div className="actions"><button type="submit" disabled={disabled||passwordStale||!changePassword||!/^\d{4}$/.test(newPin)||newPin!==confirmPin}>{submitting?'변경 중…':'선택 학생 비밀번호 변경'}</button><button type="button" className="secondary" disabled={disabled} onClick={closeIndividual}>닫기</button></div></form>}
+ {password&&<form className="student-password-form" method="post" autoComplete="off" onSubmit={event=>void submitPassword(event)}><h3>{password.previousStudentNo} {password.name} 비밀번호 변경</h3><p className="hint">이 학생의 4자리 비밀번호만 변경합니다. 저장한 PIN은 교사가 확인할 수 있습니다. 기존 로그인·기기 알림 연결은 종료됩니다.</p><label>새 비밀번호<input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} minLength={4} value={newPin} required disabled={disabled} autoComplete="new-password" onChange={event=>{if(event.target.value!==newPin)retry.current=null;setNewPin(event.target.value);clearNotice();}}/></label><label>새 비밀번호 확인<input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} minLength={4} value={confirmPin} required disabled={disabled} autoComplete="new-password" onChange={event=>{setConfirmPin(event.target.value);clearNotice();}}/></label>{passwordStale&&<p className="error" role="alert">학생정보나 활성 상태가 바뀌었습니다. 입력 내용을 확인하고 학생을 다시 선택해 주세요.</p>}<div className="actions"><button type="submit" disabled={disabled||passwordStale||!changePassword||!/^\d{4}$/.test(newPin)||newPin!==confirmPin}>{submitting?'변경 중…':'선택 학생 비밀번호 변경'}</button><button type="button" className="secondary" disabled={disabled} onClick={closeIndividual}>닫기</button></div></form>}
+ {visiblePin&&<div className="student-pin-view" role="region" aria-label="선택 학생 현재 PIN"><div className="student-pin-view-heading"><h3>{visiblePin.snapshot.previousStudentNo} {visiblePin.snapshot.name} 현재 PIN</h3><button type="button" className="secondary" onClick={hidePin}>PIN 숨기기</button></div>{visiblePin.loading?<p role="status">PIN을 확인하고 있습니다…</p>:visiblePin.pin?<><p className="student-current-pin" aria-label="현재 PIN">{visiblePin.pin}</p><p className="hint">20초 뒤 자동으로 숨깁니다. 다른 창으로 이동해도 숨겨집니다. 학생에게 개별적으로 알려 주세요.</p></>:visiblePin.unavailable?<p role="status">아직 확인할 수 없습니다. 기존 PIN은 학생이 새 화면에서 다음에 로그인하거나 PIN을 변경한 뒤부터 확인할 수 있습니다. 현재 PIN을 자동으로 바꾸지는 않습니다.</p>:<p className="error" role="alert">{visiblePin.error}</p>}</div>}
  {individualOpen&&<p className="hint">개별 수정 창을 닫으면 여러 학생의 이름을 다시 입력할 수 있습니다.</p>}
  {students.some(member=>!member.active&&!deleted(member))&&<p className="hint">비활성 학생의 비밀번호는 학생을 활성화한 뒤 변경할 수 있습니다.</p>}
  {message&&<p role="status">{message}</p>}{error&&<p className="error" role="alert">{error}</p>}

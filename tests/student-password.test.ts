@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {seed} from '../src/seed';
-import type {State} from '../src/domain';
-import {validateStudentPasswordInput} from '../src/student-password';
-import {changeStudentPassword,studentCredential,verifyStudentPinV2,STUDENT_PIN_V2} from '../worker/student-password';
+import {command,type State} from '../src/domain';
+import {validateStudentPasswordInput,validateOwnStudentPasswordInput} from '../src/student-password';
+import {changeStudentPassword,changeOwnStudentPassword,studentCredential,verifyStudentPinV2,STUDENT_PIN_V2} from '../worker/student-password';
 import {digest,pinPassword} from '../worker/credentials';
+import {openStudentPin,studentPinVaultPath} from '../worker/student-pin-vault';
 import {Store,Conflict,encode,type Document} from '../worker/store';
 import {HISTORY_TABLES,StateRepository,type Write} from '../worker/state-repository';
 
@@ -108,4 +109,72 @@ test('a later explicit replacement changes only the selected PIN and mismatched 
  const state=store.state();state.members.find(m=>m.id==='student1')!.loginRevision='f'.repeat(64);store.set(statePath,state);const commits=store.commits.length;
  await assert.rejects(changeStudentPassword(repository,'teacher',payload('6666',3),'mismatch',pepper,3000),/일치/);assert.equal(store.commits.length,commits);
  assert.throws(()=>studentCredential({...next,verifier:'invalid'},'student1','01101'));
+});
+
+
+test('student self change proves the legacy PIN, derives own identity and atomically revokes all old sessions',async()=>{
+ const {store,repository}=await fixture(),before=structuredClone(store.state()),calls:{uid:string;pin:string}[]=[];
+ const verifyLegacy=async(account:Record<string,any>,pin:string)=>{calls.push({uid:account.uid,pin});return pin==='2468';};
+ await changeOwnStudentPassword(repository,'student1',{currentPin:'2468',newPin:'0001'},'self-one',pepper,verifyLegacy,5000);
+ assert.deepEqual(calls,[{uid:'student1',pin:'2468'}]);
+ const changed=store.read(await pinPath()),member=store.state().members.find(m=>m.id==='student1')!;
+ assert.equal(await verifyStudentPinV2('0001',pepper,changed,'student1'),true);assert.equal(await verifyStudentPinV2('2468',pepper,changed,'student1'),false);
+ assert.equal(member.profileVersion,2);assert.equal(member.loginRevision,changed.loginRevision);assert.equal(changed.version,2);
+ assert.deepEqual(store.state().members.find(m=>m.id==='student2'),before.members.find(m=>m.id==='student2'));assert.deepEqual(store.state().plans,before.plans);
+ assert.deepEqual(store.read(await registryPath()),{devices:[],updatedAt:5000});assert.equal(store.commits.length,1);
+ assert.equal(store.commits[0].filter(write=>write.path.includes('/studentPinVault/')).length,1);
+ assert.equal(await openStudentPin(classId,changed,store.read(await studentPinVaultPath(classId,'student1')),pepper),'0001');
+ assert.doesNotMatch(JSON.stringify(store.records('audits')),/currentPin|newPin|2468|0001|verifier|salt/);
+ await assert.rejects(new StateRepository(store,classId,{uid:'student1'}).readState('student1'),/다시 로그인/);
+});
+
+test('student self change uses v2 verification and never invokes legacy Auth for an updated account',async()=>{
+ const {store,repository}=await fixture();await changeStudentPassword(repository,'teacher',payload('1234'),'teacher-first',pepper,1000);
+ const revision=store.state().members.find(m=>m.id==='student1')!.loginRevision,self=new StateRepository(store,classId,{uid:'student1',loginRevision:revision});
+ await assert.rejects(changeOwnStudentPassword(self,'student1',{currentPin:'2468',newPin:'1111'},'bad-self',pepper,async()=>{throw Error('Legacy Auth must not be called');},2000),/현재 PIN이 일치/);
+ const commits=store.commits.length;
+ await changeOwnStudentPassword(self,'student1',{currentPin:'1234',newPin:'0007'},'good-self',pepper,async()=>{throw Error('Legacy Auth must not be called');},2000);
+ assert.equal(store.commits.length,commits+1);assert.equal(await verifyStudentPinV2('0007',pepper,store.read(await pinPath())),true);
+ await assert.rejects(changeOwnStudentPassword(self,'student1',{currentPin:'0007',newPin:'5678'},'expired-self',pepper,async()=>true,3000),/다시 로그인/);
+});
+
+test('self change rejects wrong current PIN, teacher callers, inactive students and target injection without writes',async()=>{
+ for(const input of [{currentPin:'0000',newPin:'1234'},{currentPin:'2468',newPin:'1234',uid:'student2'},{currentPin:'2468',newPin:'1234',version:1},{currentPin:'2468',newPin:'2468'},{currentPin:2468,newPin:'1234'}]){
+  const {store,repository}=await fixture();await assert.rejects(changeOwnStudentPassword(repository,'student1',input,'self-rejected',pepper,async(_account,pin)=>pin==='2468'));assert.equal(store.commits.length,0);
+ }
+ for(const actor of ['teacher','missing']){
+  const {store,repository}=await fixture();await assert.rejects(changeOwnStudentPassword(repository,actor,{currentPin:'2468',newPin:'1234'},'role-rejected',pepper,async()=>true),/학생 계정|활성 학급/);assert.equal(store.commits.length,0);assert.equal(store.reads.some(path=>path.includes('/pinAccounts/')),false);
+ }
+ const {store,repository}=await fixture(),state=store.state();state.members.find(m=>m.id==='student1')!.active=false;store.set(statePath,state);
+ await assert.rejects(changeOwnStudentPassword(repository,'student1',{currentPin:'2468',newPin:'1234'},'inactive-self',pepper,async()=>true),/활성 학급/);assert.equal(store.commits.length,0);
+});
+
+test('self change binds the verified credential snapshot through profile and credential races',async()=>{
+ for(const race of ['profile','credential','disabled','deleted']){
+  const {store,account,repository}=await fixture();
+  await assert.rejects(changeOwnStudentPassword(repository,'student1',{currentPin:'2468',newPin:'9876'},'race-'+race,pepper,async()=>{
+   if(race==='credential')store.set(await pinPath(),{...account,version:2});
+   else{const state=store.state(),member=state.members.find(m=>m.id==='student1')!;if(race==='profile'){member.name='동시 이름';member.profileVersion=2;}if(race==='disabled')member.active=false;if(race==='deleted')member.deletedAt=1234;store.set(statePath,state);}
+   return true;
+  }),/변경|활성 학급|복원/);
+  assert.equal(store.commits.length,0);assert.equal(store.read(await registryPath()).devices.length,1);
+ }
+ const {store,repository}=await fixture();
+ store.beforeCommit=()=>{const state=store.state();state.members.find(m=>m.id==='student1')!.profileVersion=2;store.set(statePath,state);};
+ await assert.rejects(changeOwnStudentPassword(repository,'student1',{currentPin:'2468',newPin:'9876'},'commit-race',pepper,async()=>true),/학생정보/);assert.equal(store.commits.length,0);
+});
+
+test('self PIN validation preserves leading zeros and rejects identifiers, same PIN and malformed values',()=>{
+ validateOwnStudentPasswordInput({currentPin:'0001',newPin:'0002'});
+ for(const input of [null,[],{currentPin:'0001',newPin:'0001'},{currentPin:'1234',newPin:'12345'},{currentPin:'123',newPin:'1234'},{currentPin:'１２３４',newPin:'1234'},{currentPin:'1234',newPin:'1235',uid:'student2'}])assert.throws(()=>validateOwnStudentPasswordInput(input));
+});
+
+
+test('internal self-change metadata command is student-only and cannot target another member',()=>{
+ for(const actor of ['teacher','student2']){
+  const state=seed(),before=structuredClone(state);
+  assert.throws(()=>command(state,actor,'memberPasswordSelf',{uid:'student1',version:1,previousStudentNo:'01101',loginRevision:'a'.repeat(64)},'self-target'),/학생 계정|본인 PIN/);assert.deepEqual(state,before);
+ }
+ const state=seed();command(state,'student1','memberPasswordSelf',{uid:'student1',version:1,previousStudentNo:'01101',loginRevision:'a'.repeat(64)},'self-valid');
+ assert.equal(state.members.find(m=>m.id==='student1')!.profileVersion,2);assert.equal(state.audits.at(-1)!.actor,'student1');
 });

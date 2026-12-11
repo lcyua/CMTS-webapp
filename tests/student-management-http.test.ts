@@ -21,16 +21,18 @@ test('student management HTTP keeps credential changes private, revokes old sess
  const set=(path:string,value:unknown)=>docs.set(prefix+path,{fields:encode(value).mapValue.fields,updateTime:String(++version)});
  const get=(path:string)=>{const document=docs.get(prefix+path);return document?decode({mapValue:{fields:document.fields}}):null;};
  const main=()=>get(statePath);
- const state=seed();for(const table of HISTORY_TABLES)state[table]=[];set(statePath,state);
+ const state=seed();for(const table of HISTORY_TABLES)state[table]=[];
+ state.members.push(...['3','4'].map(number=>({id:'student'+number,studentNo:'0110'+number,name:'가상 학생 '+number,role:'student',active:true,delegations:[]})));
+ set(statePath,state);
  const pepper='synthetic-only-pepper-'.repeat(3);
  const pinPaths=new Map<string,string>(),authPasswords=new Map<string,{uid:string;password:string}>();
- for(const [uid,number,salt,pin] of [['student1','01101','a'.repeat(32),'2468'],['student2','01102','b'.repeat(32),'1357']]){
+ for(const [uid,number,salt,pin] of [['student1','01101','a'.repeat(32),'2468'],['student2','01102','b'.repeat(32),'1357'],['student3','01103','c'.repeat(32),'0246'],['student4','01104','d'.repeat(32),'0258']]){
   const path=`classes/${classId}/pinAccounts/${await digest(classId+':'+number)}`;pinPaths.set(uid,path);
   const email=uid+'@students.wooriban-2027.invalid';
   set(path,{uid,studentNo:number,active:true,scheme:'firebase-password-v1',salt,authEmail:email,version:1,createdAt:100});
   authPasswords.set(email,{uid,password:await pinPassword(pin,pepper,salt)});
  }
- const authUsers=new Map(['teacher','student1','student2','outsider'].map(uid=>[uid,{localId:uid,validSince:'0',disabled:false}]));
+ const authUsers=new Map(['teacher','student1','student2','student3','student4','outsider'].map(uid=>[uid,{localId:uid,validSince:'0',disabled:false}]));
  globalThis.fetch=async(input,init)=>{
   const url=String(input);
   if(url==='https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')return Response.json({keys:[jwk]});
@@ -73,7 +75,10 @@ test('student management HTTP keeps credential changes private, revokes old sess
   return worker.fetch(new Request('https://synthetic-api.example/'+route,{method:'POST',headers,body:JSON.stringify({classId,...body})}),env);
  }
  const portal=(uid:string|null,action:string,p:object={},revision?:string,key:string=crypto.randomUUID())=>request('portal',uid,{action,p,key,clientVersion:2},revision);
- const login=(studentNo:string,pin:string)=>request('studentLogin',null,{studentNo,pin});
+ const login=(studentNo:string,pin:string,capturePin=false)=>request('studentLogin',null,{studentNo,pin,...(capturePin?{capturePin:true}:{})});
+ const snapshot=(uid:string)=>{const member=main().members.find((member:any)=>member.id===uid);return {uid,version:member.profileVersion??1,previousStudentNo:member.studentNo};};
+ const reveal=(uid:string|null,target:string,revision?:string,p=snapshot(target))=>request('studentPin',uid,{p},revision);
+ const ownPassword=(uid:string|null,currentPin:string,newPin:string,revision?:string,key:string=crypto.randomUUID())=>request('studentPasswordSelf',uid,{p:{currentPin,newPin},key},revision);
  const pinReads=()=>reads.filter(path=>path.includes('/pinAccounts/')).length;
  const resetPayload={uid:'student1',version:1,previousStudentNo:'01101',newPin:'8652'};
  const deviceId='11111111-2222-4333-8444-555555555555';
@@ -86,6 +91,14 @@ test('student management HTTP keeps credential changes private, revokes old sess
   assert.equal((await portal('teacher','memberPassword',{uid:'student1',version:1,previousStudentNo:'01101',loginRevision:'a'.repeat(64)},undefined,'direct-internal')).status,400);
   assert.equal((await portal('teacher','memberDelete',{uid:'student1',version:1,previousStudentNo:'01101',loginRevision:'a'.repeat(64)},undefined,'forged-membership')).status,400);
   assert.equal(commits,before);assert.equal(pinReads(),privateReads);
+
+  // PIN reveal is explicit and teacher-only, including for students without a saved vault yet.
+  assert.equal((await reveal(null,'student1')).status,401);
+  assert.equal((await reveal('student2','student1')).status,400);
+  const unavailable=await reveal('teacher','student1');assert.equal(unavailable.status,200);assert.equal(unavailable.headers.get('Cache-Control'),'no-store');assert.deepEqual(await unavailable.json(),{available:false});
+  assert.equal((await ownPassword(null,'2468','6813')).status,401);
+  assert.equal((await ownPassword('teacher','2468','6813')).status,400);
+  assert.equal((await portal('student3','memberPasswordSelf',{...snapshot('student3'),loginRevision:'a'.repeat(64)},undefined,'direct-own-internal')).status,400);
 
   // Existing students retain their original verification path until individually changed.
   const legacyLogin=await login('01101','2468');assert.equal(legacyLogin.status,200);assert.equal(decodeJwt((await legacyLogin.json() as any).token).claims,undefined);
@@ -102,6 +115,8 @@ test('student management HTTP keeps credential changes private, revokes old sess
   assert.equal(changed.scheme,'pin-hmac-v2');assert.equal(changed.loginRevision,student.loginRevision);assert.match(changed.loginRevision,/^[a-f0-9]{64}$/);assert.equal(student.profileVersion,2);assert.equal(changed.uid,'student1');assert.deepEqual(get(registryPath).devices,[]);assert.deepEqual(get(pinPaths.get('student2')!),oldOther);
   assert.equal((await request('studentPassword','teacher',{p:resetPayload,key:'teacher-reset'})).status,200);assert.equal(commits,before+1);
   assert.equal((await request('studentPassword','teacher',{p:{...resetPayload,newPin:'9753'},key:'teacher-reset'})).status,400);assert.equal(commits,before+1);
+  const teacherView=await reveal('teacher','student1');assert.equal(teacherView.status,200);assert.deepEqual(await teacherView.json(),{available:true,pin:'8652'});
+  assert.equal((await reveal('teacher','student1',undefined,{uid:'student1',version:1,previousStudentNo:'01101'})).status,400,'Stale profile snapshots cannot reveal credentials');
   for(const [name,document] of docs){
    if(name.includes('/pinAccounts/'))continue;
    const serialized=JSON.stringify(decode({mapValue:{fields:document.fields}}));
@@ -135,5 +150,73 @@ test('student management HTTP keeps credential changes private, revokes old sess
   assert.equal(restoredClaims.loginRevision,main().members.find((member:any)=>member.id==='student2').loginRevision);assert.equal(get(pinPaths.get('student2')!).scheme,'firebase-password-v1');assert.equal(get(pinPaths.get('student2')!).salt,oldOther.salt);
   assert.equal((await portal('student2','readState')).status,401);assert.equal((await portal('student2','readState',{},restoredClaims.loginRevision)).status,200);
   authUsers.get('student2')!.validSince=String(Math.floor(Date.now()/1000)+60);assert.equal((await portal('student2','readState',{},restoredClaims.loginRevision)).status,401,'Firebase revocation still applies in addition to application revisions');
+
+  // Old clients and rejected PINs do not capture existing credentials. A verified,
+  // explicitly informed login makes the unchanged current PIN teacher-viewable.
+  const legacyThree=structuredClone(get(pinPaths.get('student3')!)),legacyFour=structuredClone(get(pinPaths.get('student4')!));
+  assert.deepEqual(await(await reveal('teacher','student3')).json(),{available:false});
+  assert.equal((await login('01103','9999',true)).status,401);
+  assert.deepEqual(await(await reveal('teacher','student3')).json(),{available:false});
+  assert.equal((await login('01103','0246')).status,200);
+  assert.deepEqual(await(await reveal('teacher','student3')).json(),{available:false},'Old UI login has no capture flag');
+  const informedLogin=await login('01103','0246',true);assert.equal(informedLogin.status,200,JSON.stringify(await informedLogin.clone().json()));
+  assert.deepEqual(get(pinPaths.get('student3')!),legacyThree,'Capture never regenerates or resets the existing account');
+  assert.deepEqual(await(await reveal('teacher','student3')).json(),{available:true,pin:'0246'});
+  const readState=await portal('teacher','readState');assert.equal(readState.status,200);assert.doesNotMatch(JSON.stringify(await readState.json()),/"0246"|"ciphertext"|"iv"|pinVault|pinViewAudits/,'PIN escrow never enters the normal state DTO');
+
+  // A student must verify their current PIN, cannot supply another UID, and
+  // does not lose their session after a rejected current PIN.
+  const unchangedProfile=snapshot('student3');
+  assert.equal((await ownPassword('student3','8888','6813')).status,400);
+  assert.deepEqual(snapshot('student3'),unchangedProfile);assert.deepEqual(get(pinPaths.get('student3')!),legacyThree);
+  assert.equal((await portal('student3','readState')).status,200);
+  assert.equal((await request('studentPasswordSelf','student3',{p:{currentPin:'0246',newPin:'6813',uid:'student4'},key:'forged-own-uid'})).status,400);
+  assert.deepEqual(get(pinPaths.get('student4')!),legacyFour);
+  assert.equal((await ownPassword('student3','0246','6813',undefined,'self-legacy-change')).status,200);
+  const firstSelf=get(pinPaths.get('student3')!),firstOwnSnapshot=snapshot('student3');
+  assert.equal(firstSelf.uid,'student3');assert.equal(firstSelf.scheme,'pin-hmac-v2');assert.equal(firstOwnSnapshot.version,2);assert.equal(firstSelf.authEmail,legacyThree.authEmail);
+  assert.deepEqual(get(pinPaths.get('student4')!),legacyFour,'An own-PIN change never touches another student');
+  assert.equal((await portal('student3','readState')).status,401);
+  assert.equal((await login('01103','0246')).status,401);
+  const firstOwnLogin=await login('01103','6813',true);assert.equal(firstOwnLogin.status,200);
+  const firstRevision=(decodeJwt((await firstOwnLogin.json() as any).token).claims as any).loginRevision;
+  assert.equal(firstRevision,firstSelf.loginRevision);assert.deepEqual(await(await reveal('teacher','student3')).json(),{available:true,pin:'6813'});
+
+  // V2 uses its verifier, repeats the same own-only boundary, and revokes the
+  // exact previously accepted session after the second successful change.
+  const callsBeforeSecondSelf=passwordCalls;
+  assert.equal((await ownPassword('student3','0000','9072',firstRevision)).status,400);
+  assert.equal((await portal('student3','readState',{},firstRevision)).status,200);
+  assert.equal((await ownPassword('student3','6813','9072',firstRevision,'self-v2-change')).status,200);
+  const secondSelf=get(pinPaths.get('student3')!);assert.notEqual(secondSelf.loginRevision,firstRevision);assert.equal(snapshot('student3').version,3);
+  assert.equal(passwordCalls,callsBeforeSecondSelf,'V2 current PIN confirmation never uses the legacy Auth password');
+  assert.equal((await portal('student3','readState',{},firstRevision)).status,401);
+  assert.equal((await ownPassword('student3','9072','6813',firstRevision)).status,401);
+  assert.equal((await login('01103','6813')).status,401);
+  assert.equal((await login('01103','9072')).status,429,'Five rejected PIN checks across login and self-change share one account budget');
+  // Expire only this synthetic account's test window to continue successful-login assertions.
+  set(`loginLimits/account_${await digest(classId+':01103')}`,{start:Date.now()-16*60000,count:5});
+  const secondOwnLogin=await login('01103','9072');assert.equal(secondOwnLogin.status,200);
+  const secondRevision=(decodeJwt((await secondOwnLogin.json() as any).token).claims as any).loginRevision;
+  assert.equal((await portal('student3','readState',{},secondRevision)).status,200);
+  assert.deepEqual(await(await reveal('teacher','student3')).json(),{available:true,pin:'9072'});
+  assert.equal((await reveal('teacher','student3',undefined,firstOwnSnapshot)).status,400);
+
+  // A legacy student can change directly without first capturing a PIN. Archive
+  // hides reveal; restore retains the unchanged credential and encrypted PIN.
+  assert.equal((await ownPassword('student4','0258','8640',undefined,'self-without-login-capture')).status,200);
+  assert.deepEqual(await(await reveal('teacher','student4')).json(),{available:true,pin:'8640'});
+  const beforeArchive=snapshot('student3');
+  assert.equal((await portal('teacher','memberDelete',beforeArchive,undefined,'delete-own-pin-student')).status,200);
+  assert.equal((await reveal('teacher','student3')).status,400);
+  assert.equal((await portal('teacher','memberRestore',snapshot('student3'),undefined,'restore-own-pin-student')).status,200);
+  assert.deepEqual(await(await reveal('teacher','student3')).json(),{available:true,pin:'9072'});
+
+  // Only dedicated successful reveal responses carry PIN text. Database
+  // credentials, escrow, audits, receipts, and request-limit docs never do.
+  for(const [name,document] of docs){
+   const serialized=JSON.stringify(decode({mapValue:{fields:document.fields}}));
+   assert.doesNotMatch(serialized,/"(?:0246|0258|6813|9072|8640)"|"currentPin"|"newPin"|synthetic-only-pepper/,'No plaintext PIN or server secret in database: '+name);
+  }
  }finally{globalThis.fetch=original;}
 });

@@ -9,8 +9,9 @@ import {submitExam,readExamPhoto} from '../worker/exam-attachments';
 import {MAX_EXAM_PHOTO_BYTES,type PhotoUpload} from '../src/exam-photo';
 import {syntheticPhoto} from '../tests/helpers/exam-photo-fixture';
 import {makeSnapshot,validateSnapshot,type PhotoBackup} from './maintenance-core';
-import {changeStudentPassword,verifyStudentPinV2} from '../worker/student-password';
+import {changeStudentPassword,changeOwnStudentPassword,verifyStudentPinV2} from '../worker/student-password';
 import {changeStudentMembership} from '../worker/student-membership';
+import {captureVerifiedStudentPin,revealStudentPin,studentPinVaultPath,openStudentPin} from '../worker/student-pin-vault';
 
 const project='demo-worker-firestore';
 const host=process.env.FIRESTORE_EMULATOR_HOST;
@@ -37,7 +38,11 @@ class EmulatorStore extends Store {
  override async get(path:string):Promise<Document|null>{this.guard(path);this.reads.push(path);return super.get(path);}
  override async getMany(paths:string[]){paths.forEach(path=>this.guard(path));this.reads.push(...paths);return super.getMany(paths);}
  override async put(writes:Write[]){for(const write of writes){this.guard(write.path);this.paths.add(write.path);}return super.put(writes);}
- override async request(url:string,init:RequestInit={}){if(!url.startsWith(this.base)||!url.startsWith(`http://${host}/`))throw Error('Only this loopback demo database may be contacted.');return super.request(url,init);}
+ override async request(url:string,init:RequestInit={}){
+  if(!url.startsWith(this.base)||!url.startsWith(`http://${host}/`))throw Error('Only this loopback demo database may be contacted.');
+  if(url.endsWith(':commit')&&init.body){for(const write of JSON.parse(String(init.body)).writes||[]){const name=write.update?.name||write.verify||write.delete;if(typeof name!=='string'||!name.startsWith(`projects/${project}/databases/(default)/documents/`))throw Error('Invalid synthetic write.');const path=name.split('/documents/')[1];this.guard(path);if(write.update)this.paths.add(path);}}
+  return super.request(url,init);
+ }
  async clean(){const paths=[...this.paths];for(let start=0;start<paths.length;start+=400)await this.request(`${this.base}:commit`,{method:'POST',body:JSON.stringify({writes:paths.slice(start,start+400).map(path=>({delete:`projects/${project}/databases/(default)/documents/${path}`}))})});for(let start=0;start<paths.length;start+=100)assert.ok((await this.getMany(paths.slice(start,start+100))).every(document=>document===null),'A tracked synthetic document survived cleanup.');}
 }
 function fixture():State{
@@ -189,7 +194,28 @@ try{
  const retained=(await passwordRepository.listHistory('teacher','exams')).records.find(row=>row.id===historicalExam.id)!;for(const field of ['uid','name','studentNo','typeId','date','status'])assert.equal(retained[field],historicalExam[field as keyof typeof historicalExam]);
  const passwordAudits=(await passwordRepository.listHistory('teacher','audits')).records;assert.doesNotMatch(JSON.stringify(passwordAudits),/"newPin"|\\"newPin\\"|"9876"|\\"9876\\"|"verifier"|"salt"|"authEmail"/);
  check('native atomic PIN replacement, session revocation, zero-read bulk names and reversible archival');
- console.log(JSON.stringify({ok:true,project,host,checks:9,syntheticDocuments:[...stores].reduce((count,item)=>count+item.paths.size,0),productionAccess:false}));
+ const vaultClass='worker-rest-vault-'+suffix,vaultStore=new EmulatorStore(vaultClass),vaultRepository=new StateRepository(vaultStore,vaultClass),vaultState=fixture(),vaultPepper='synthetic-native-vault-pepper-'.repeat(3);
+ const vaultAccountPath=`classes/${vaultClass}/pinAccounts/${await digest(vaultClass+':00001')}`,vaultPath=await studentPinVaultPath(vaultClass,'student1');
+ const vaultAccount={uid:'student1',studentNo:'00001',active:true,scheme:'firebase-password-v1',salt:'a'.repeat(32),authEmail:'student1@students.wooriban-2027.invalid',version:1,createdAt:now},vaultSelected={uid:'student1',version:1,previousStudentNo:'00001'};
+ await vaultStore.put([{path:vaultRepository.statePath,value:vaultState,previous:null},{path:vaultAccountPath,value:vaultAccount,previous:null}]);
+ // These actual REST commits exercise verify exists:false for missing vault and missing credential docs.
+ assert.deepEqual(await revealStudentPin(vaultRepository,'teacher',vaultSelected,vaultPepper,now),{available:false});
+ assert.deepEqual(await revealStudentPin(vaultRepository,'teacher',{uid:'student2',version:1,previousStudentNo:'00002'},vaultPepper,now+1),{available:false});
+ const privateReadsStart=vaultStore.reads.length;await assert.rejects(revealStudentPin(vaultRepository,'student1',vaultSelected,vaultPepper,now+2),/교사/);assert.ok(vaultStore.reads.slice(privateReadsStart).every(path=>path===vaultRepository.statePath));
+ await captureVerifiedStudentPin(vaultRepository,vaultAccount,'0123',vaultPepper,now+3);
+ assert.deepEqual(await revealStudentPin(vaultRepository,'teacher',vaultSelected,vaultPepper,now+4),{available:true,pin:'0123'});
+ const nativeVault=vaultStore.value(await vaultStore.get(vaultPath));assert.equal(await openStudentPin(vaultClass,vaultAccount,nativeVault,vaultPepper),'0123');assert.doesNotMatch(JSON.stringify(nativeVault),/"0123"|"salt"|"verifier"|"authEmail"/);
+ await changeStudentPassword(vaultRepository,'teacher',{uid:'student1',version:1,previousStudentNo:'00001',newPin:'9876'},'native-vault-teacher-reset',vaultPepper,now+5);
+ assert.deepEqual(await revealStudentPin(vaultRepository,'teacher',{...vaultSelected,version:2},vaultPepper,now+6),{available:true,pin:'9876'});
+ await assert.rejects(captureVerifiedStudentPin(vaultRepository,vaultAccount,'0123',vaultPepper,now+7),/변경/);
+ const beforeSelf=vaultStore.value(await vaultStore.get(vaultRepository.statePath)).members.find((member:any)=>member.id==='student1'),ownSession=new StateRepository(vaultStore,vaultClass,{uid:'student1',loginRevision:beforeSelf.loginRevision});
+ await changeOwnStudentPassword(ownSession,'student1',{currentPin:'9876',newPin:'0001'},'native-vault-self-reset',vaultPepper,async()=>{throw Error('v2 self change must not contact legacy Auth');},now+8);
+ assert.deepEqual(await revealStudentPin(vaultRepository,'teacher',{...vaultSelected,version:3},vaultPepper,now+9),{available:true,pin:'0001'});
+ await assert.rejects(ownSession.readState('student1'),/비밀번호|로그인/);
+ const finalVault=vaultStore.value(await vaultStore.get(vaultPath)),finalAccount=vaultStore.value(await vaultStore.get(vaultAccountPath));assert.equal(finalVault.source,'self-change');assert.equal(await openStudentPin(vaultClass,finalAccount,finalVault,vaultPepper),'0001');assert.equal(await verifyStudentPinV2('0001',vaultPepper,finalAccount,'student1'),true);
+ const nativeViewAudits=[...vaultStore.paths].filter(path=>path.includes('/pinViewAudits/'));assert.equal(nativeViewAudits.length,5);for(const path of nativeViewAudits){const audit=vaultStore.value(await vaultStore.get(path));assert.deepEqual(Object.keys(audit).sort(),['action','actor','at','available','uid']);assert.doesNotMatch(JSON.stringify(audit),/"0123"|"9876"|"0001"/);}
+ check('native encrypted PIN capture, missing-document verify, private reveal audit and self-change atomic vault update');
+ console.log(JSON.stringify({ok:true,project,host,checks:10,syntheticDocuments:[...stores].reduce((count,item)=>count+item.paths.size,0),productionAccess:false}));
 }catch(error){mainErrors.push(error);throw error;
 }finally{
  const cleanupErrors:unknown[]=[];
