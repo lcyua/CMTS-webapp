@@ -1,13 +1,16 @@
 ## 2026-12-11 학생 본인 PIN 변경·교사 현재 PIN 확인
 
-**구현·합성 검증 완료 / 새 Worker·Hosting 배포 진행 중**
+**새 서버 배포 완료 / 최신 Hosting ZIP 사용자 실행 대기**
 
 - 학생 ‘설정 → 내 PIN 변경’에서 현재 PIN을 검증하고 새 PIN을 두 번 입력합니다. 본인 UID는 서버가 결정하며 성공하면 기존 세션을 폐기하고 새 PIN으로 다시 로그인합니다. 늦은 응답이 새 계정·토큰을 로그아웃시키지 않습니다.
 - 교사 ‘설정 → 학생 관리 → 현재 PIN 보기’는 선택한 활성 학생 한 명만 20초 표시합니다. 창 이동·숨김·학생정보 변경 시 지우며 조회자·대상·시각·확인 가능 여부만 비공개 감사 기록으로 남깁니다.
 - 원래 PIN 원문은 복구하지 않습니다. 새 화면의 교사 조회 가능 안내와 `capturePin:true`가 있는 다음 성공 로그인, 교사 선택 변경, 학생 본인 변경부터 암호화 보관합니다. 기존 자동로그인·새로고침은 수집하지 않습니다. 아직 미보관이면 ‘아직 확인할 수 없음’으로 표시합니다.
 - AES-256-GCM·무작위 IV와 기존 서버 pepper에서 용도 분리한 HKDF 키를 사용합니다. private `studentPinVault`만 암호문을 보관하며 class/member/history/audit/receipt/공개 ZIP/localStorage에 PIN 원문을 넣지 않습니다. 기존 계정·PIN 18개 재발급·기존 전달 파일/비밀번호 열 조회·실제 학생 PIN 조회·변경은 실행하지 않았습니다.
 - 검증: 단위·합성 HTTP **267/267**, TypeScript·운영 빌드·Worker strict·Functions 호환 빌드 통과. 실제 로컬 Firestore **10/10**, 합성 문서 **1,263개** 삭제·재확인. Chromium 전체 앱 **11/11**과 PIN 컴포넌트 **8/8**, 649/390px overflow없음·JS error0입니다. 운영 학생정보 접근 없이 검증했습니다.
-- 서버와 Hosting 버전·ZIP 해시·사용자 배포 결과는 완료 후 이 항목에 기록합니다. 12-10 ZIP에 새 기능을 모두 포함한 새 묶음으로 대체합니다. 이전 기기 알림 권한 응답 지연은 별도 미해결 상태입니다.
+- 소스 `4e315b2`, 운영 Worker `76465dad-1047-46c2-8d24-06ccbd0b8734`, 시작 1ms, 기존 비밀값·푸시·cron을 `--keep-vars`로 유지했습니다. 공개 검사 **8/8**: health configured=true·studentSelfPassword=1·pinView=1·push=true, no-store, 익명 state/teacher-reset/self-reset/PIN-view 401, 외부 Origin 403, 운영 preflight 204입니다. 인증한 실제 학생정보/PIN을 조회·변경하지 않았습니다.
+- 새 ZIP `wooriban-pin-management-2026-12-11.zip`: 325083바이트·18파일, SHA-256 `68905c81c43db002cbab8530f8cbae89b3416149d38960c497f8f15a33c9cd3b`, main JS `index-DdiFKZae.js`. 파일 해시와 새 서버 기능을 확인한 후 고정 프로젝트 Hosting만 배포합니다. 기존 12-10 ZIP의 학생 삭제·이름 일괄 저장 등 수정도 포함합니다.
+- 기존 허용된 Drive 전달 방식으로 [최신 ZIP](https://drive.google.com/file/d/1tiEA18RyM1wefU3hCtay5iYuC-Salm5A/view?usp=drivesdk)을 저장했습니다. owner=sh191412@gmail.com 한 명·shared=false, 크기·원격 SHA-256 일치 확인. 학생정보/PIN/서버 비밀키/Functions 소스는 ZIP에 없습니다.
+- Firebase CLI 로그인 계정이 없어 Hosting은 이전처럼 PC에서 스크립트 실행이 필요합니다. 현재 원격 Hosting main은 `index-D4jzakN8.js`로 새 화면 배포 전입니다. 사용자의 Deploy complete와 새 파일 반영 확인 후 완료로 기록합니다. 이전 기기 알림 권한 응답 지연은 별도 미해결 상태입니다.
 
 ## 2026-12-10 학생 관리 보완
 
