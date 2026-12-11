@@ -1,6 +1,6 @@
 ## 2026-12-11 학생 본인 PIN 변경·교사 현재 PIN 확인
 
-**새 서버 배포 완료 / 최신 Hosting ZIP 사용자 실행 대기**
+**새 서버·최신 Hosting 배포 반영 확인 완료**
 
 - 학생 ‘설정 → 내 PIN 변경’에서 현재 PIN을 검증하고 새 PIN을 두 번 입력합니다. 본인 UID는 서버가 결정하며 성공하면 기존 세션을 폐기하고 새 PIN으로 다시 로그인합니다. 늦은 응답이 새 계정·토큰을 로그아웃시키지 않습니다.
 - 교사 ‘설정 → 학생 관리 → 현재 PIN 보기’는 선택한 활성 학생 한 명만 20초 표시합니다. 창 이동·숨김·학생정보 변경 시 지우며 조회자·대상·시각·확인 가능 여부만 비공개 감사 기록으로 남깁니다.
@@ -10,7 +10,8 @@
 - 소스 `4e315b2`, 운영 Worker `76465dad-1047-46c2-8d24-06ccbd0b8734`, 시작 1ms, 기존 비밀값·푸시·cron을 `--keep-vars`로 유지했습니다. 공개 검사 **8/8**: health configured=true·studentSelfPassword=1·pinView=1·push=true, no-store, 익명 state/teacher-reset/self-reset/PIN-view 401, 외부 Origin 403, 운영 preflight 204입니다. 인증한 실제 학생정보/PIN을 조회·변경하지 않았습니다.
 - 새 ZIP `wooriban-pin-management-2026-12-11.zip`: 325083바이트·18파일, SHA-256 `68905c81c43db002cbab8530f8cbae89b3416149d38960c497f8f15a33c9cd3b`, main JS `index-DdiFKZae.js`. 파일 해시와 새 서버 기능을 확인한 후 고정 프로젝트 Hosting만 배포합니다. 기존 12-10 ZIP의 학생 삭제·이름 일괄 저장 등 수정도 포함합니다.
 - 기존 허용된 Drive 전달 방식으로 [최신 ZIP](https://drive.google.com/file/d/1tiEA18RyM1wefU3hCtay5iYuC-Salm5A/view?usp=drivesdk)을 저장했습니다. owner=sh191412@gmail.com 한 명·shared=false, 크기·원격 SHA-256 일치 확인. 학생정보/PIN/서버 비밀키/Functions 소스는 ZIP에 없습니다.
-- Firebase CLI 로그인 계정이 없어 Hosting은 이전처럼 PC에서 스크립트 실행이 필요합니다. 현재 원격 Hosting main은 `index-D4jzakN8.js`로 새 화면 배포 전입니다. 사용자의 Deploy complete와 새 파일 반영 확인 후 완료로 기록합니다. 이전 기기 알림 권한 응답 지연은 별도 미해결 상태입니다.
+- 사용자가 PC 배포 완료를 확인했고 실제 운영 Hosting의 새 main `index-DdiFKZae.js`를 확인했습니다. HTML·JS·CSS·아이콘·manifest·서비스 워커·푸시 워커 **11개 파일의 SHA-256이 최신 ZIP과 전부 일치**합니다. index no-store·sw no-cache·새 main precache도 확인했습니다. Hosting release ID는 별도 조회하지 않았습니다.
+- 배포 후 운영 공개 API **8/8**을 다시 통과했습니다. 확인 범위는 새 파일 반영·서버 기능·익명 접근 차단이며, 실제 교사/학생으로 PIN을 조회·변경하는 검증은 실행하지 않았습니다. Chrome에서 새로고침/업데이트 적용 뒤 학생 ‘설정 → 내 PIN 변경’, 교사 ‘설정 → 학생 관리 → 현재 PIN 보기’를 사용할 수 있습니다. 기존 PIN은 새 화면에서 다음 성공 로그인 또는 명시적 변경 후부터 조회 가능합니다. 이전 기기 알림 권한 응답 지연은 별도 미해결 상태입니다.
 
 ## 2026-12-10 학생 관리 보완
 
