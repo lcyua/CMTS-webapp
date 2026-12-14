@@ -1,13 +1,16 @@
 ## 2026-12-14 학생 포인트 화면·상점 소모/획득
 
-**구현·검증 완료 / 서버·Hosting 배포 진행 중**
+**서버 배포·공개 검사 완료 / 새 Hosting ZIP PC 실행 대기**
 
 - 학생 ‘포인트’에서 지급항목 탭/내용을 없애고 본인 잔액·예약·변동 내역을 바로 표시합니다. 교사 지급항목/개별 지급·차감은 유지합니다.
 - 교사 상점 편집·설정의 상점 편집에 소모/획득 단일 선택과 부호 입력을 넣었습니다. 소모 `-100 P`, 획득 `+100 P`를 품목·신청·과거 내역에 일관되게 표시합니다. 저장 성공 때 편집창을 닫고 실패 때 입력을 유지합니다.
 - 소모는 기존 예약/승인/반려 흐름을 유지합니다. 획득은 신청 때 지급하지 않으며 교사 승인 시 신청 당시 금액을 한 번 지급합니다. 승인일 기준 3개월 만료, 활성 학생만 지급, 중복 승인·임의 금액/종류 입력을 차단합니다.
 - 기존 price 양수와 pointMode 없는 항목/신청은 기존 소모형으로 해석합니다. 저장 price는 크기를 유지하고 pointMode로 방향을 구분합니다. 배포 중 실제 상점·명단·PIN·잔액을 재작성하지 않습니다. 상세: [포인트 운영](docs/POINTS.md).
 - 단위/HTTP **280/280**, TypeScript·운영 빌드·Worker strict·Functions 호환 빌드 통과. 실제 로컬 Firestore **11/11**, 합성 문서 **1,292개** 삭제·재확인. Chromium 가상 전체 UI **8/8**: 양방향 입력/편집·학생 지급항목 제거·신청 예약·승인 지급·신청 후 품목 수정·반려 반환·이력 부호·390px overflow없음·JS error0입니다. 실제 학생정보·PIN·잔액은 조회/변경하지 않았습니다.
-- 운영 서버/Hosting 버전·배포 ZIP·원격 반영 결과는 완료 후 기록합니다.
+- 소스 `2eafc6170c158a11ee4aaf794c28492572941f01`, Worker `d1210a47-6975-41c8-83bf-d15afb9f441c`, 시작 1ms입니다. `--keep-vars`로 기존 비밀값·푸시·cron을 유지했습니다. 공개 검사 **8/8**, health configured=true·shopPointModes=1·기존 PIN/사진/푸시 기능 유지, no-store·익명 보호 API 401·외부 Origin 403·preflight204입니다.
+- 새 `wooriban-shop-points-2026-12-14.zip`: 326454바이트·18파일, SHA-256 `6d57b027cd1a9f9167eb1a6b1721b1e8b76c1a5e29a58230f3575fe8d90679f1`, main `index-pr6mPPnL.js`입니다. 파일 해시·새 shopPointModes 서버를 확인한 후 Hosting만 고정 프로젝트로 배포합니다. 이전 학생/PIN 수정도 포함합니다.
+- [비공개 Drive ZIP](https://drive.google.com/file/d/1x8X9mYSvXHvD59qhKK_tgfxwUTFCclHy/view?usp=drivesdk) 저장 후 크기·SHA-256 일치, owner sh191412@gmail.com 한 명·shared=false를 확인했습니다. 학생정보·PIN·서버 키·Functions는 ZIP에 없습니다.
+- Firebase CLI는 승인된 계정이 없어 PC의 `deploy-windows.cmd` 또는 `bash deploy-mac-linux.sh` 실행이 필요합니다. 현재 실제 Hosting main은 `index-DdiFKZae.js`로 이전 화면입니다. 사용자의 Deploy complete와 원격 새 파일 일치를 확인한 후 화면 배포 완료로 기록합니다. 실제 운영 항목·금액·학생 잔액은 변경하지 않았습니다.
 
 ## 2026-12-11 학생 본인 PIN 변경·교사 현재 PIN 확인
 
