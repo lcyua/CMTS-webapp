@@ -3,6 +3,8 @@ import {kstDate,RecordData,State} from './domain';
 import {settingData} from './validation';
 import {getHistory} from './api';
 import {cleanDefinition,mergeDefinitionRows} from './settings-history';
+import {ShopPointFields} from './ShopPointFields';
+import {pointMode,formatShopPoints} from './shop-points';
 import {QuizBankImport} from './QuizBankImport';
 import type {QuizBankDraft} from './quiz-bank';
 import './settings-editor.css';
@@ -19,7 +21,7 @@ const settingTitles:Record<string,string>={class:'학급 기본 정보',shop:'�
 function defaults(table:Table,entryId:string,s:State):RecordData{
  switch(table){
   case 'notices':return {title:'',body:'',url:'',important:false,active:true};
-  case 'items':return {name:'',price:10,needDate:false,active:true};
+  case 'items':return {name:'',price:10,pointMode:'spend',needDate:false,active:true};
   case 'roles':return {name:'',points:10,uids:[],active:true};
   case 'allowances':return {name:'',points:5,method:'',active:true};
   case 'quizzes':return {date:kstDate(),question:'',options:['','','',''],answer:1,explanation:'',active:true};
@@ -34,7 +36,7 @@ function open(s:State,table:Table,entryId=table==='settings'?'class':''):Editor{
 }
 function rowTitle(table:Table,row:RecordData):string{
  const title=table==='quizzes'?`${row.date} · ${row.question}`:row.title||row.name||row.id;
- return `${title}${row.active===false?' (사용 중지)':''}`;
+ return `${title}${table==='items'?' · '+formatShopPoints(row):''}${row.active===false?' (사용 중지)':''}`;
 }
 
 /** Teacher forms hold the version opened by the editor until explicit reload or a successful save. */
@@ -78,7 +80,7 @@ export function SettingsEditor({s,busy,save,initialTable='notices'}:Props){
   let raw:RecordData;
   switch(table){
    case 'notices':raw={title:String(draft.title).trim(),body:String(draft.body).trim(),url:String(draft.url||'').trim(),important:draft.important,active:draft.active};break;
-   case 'items':raw={name:String(draft.name).trim(),price:Number(draft.price),needDate:draft.needDate,active:draft.active};break;
+   case 'items':raw={name:String(draft.name).trim(),price:Number(draft.price),pointMode:pointMode(draft),needDate:draft.needDate,active:draft.active};break;
    case 'roles':raw={name:String(draft.name).trim(),points:Number(draft.points),uids:draft.uids,active:draft.active};break;
    case 'allowances':raw={name:String(draft.name).trim(),points:Number(draft.points),method:String(draft.method).trim(),active:draft.active};break;
    case 'quizzes':raw=frozen?{active:draft.active}:{date:draft.date,question:String(draft.question).trim(),options:draft.options.map((option:string)=>option.trim()),answer:Number(draft.answer),explanation:String(draft.explanation||'').trim(),active:draft.active};break;
@@ -120,7 +122,7 @@ export function SettingsEditor({s,busy,save,initialTable='notices'}:Props){
    <fieldset disabled={disabled}>
     <legend>{table==='settings'?settingTitles[entryId]:snapshot?`${titles[table]} 수정`:`새 ${titles[table]}`}</legend>
     {table==='notices'&&<>{input('title','공지 제목',200)}{area('body','공지 내용',20000)}<label>첨부 링크<input name="url" type="url" placeholder="https://" value={draft.url||''} maxLength={2000} disabled={disabled} onChange={event=>change('url',event.target.value)}/></label>{check('important','중요 공지')}</>}
-    {table==='items'&&<>{input('name','품목명',100)}{number('price','가격 (P)',0,100000)}{check('needDate','신청 날짜 필수')}</>}
+    {table==='items'&&<>{input('name','품목명',100)}<ShopPointFields price={draft.price} pointMode={pointMode(draft)} disabled={disabled} onChange={(price,mode)=>{setEditor(previous=>({...previous,draft:{...previous.draft,price,pointMode:mode}}));setDirty(true);setError('');setMessage('');}}/>{check('needDate','신청 날짜 필수')}</>}
     {table==='roles'&&<>{input('name','역할명',100)}{number('points','월간 지급 포인트 (P)',1,100000)}<fieldset className="settings-members"><legend>담당 학생</legend>{s.members.filter(member=>member.role==='student').map(member=><label className="settings-check" key={member.id}><input type="checkbox" checked={draft.uids.includes(member.id)} disabled={disabled||!member.active&&!draft.uids.includes(member.id)} onChange={event=>change('uids',event.target.checked?[...draft.uids,member.id]:draft.uids.filter((uid:string)=>uid!==member.id))}/>{member.studentNo} {member.name}{!member.active?' (비활성)':''}</label>)}<p className="hint">활성 학생만 담당자로 저장할 수 있습니다. 비활성 학생은 선택을 해제해 주세요.</p></fieldset></>}
     {table==='allowances'&&<>{input('name','수당명',100)}{number('points','포인트 (P)',1,100000)}{area('method','제출 방법',1000)}</>}
     {table==='quizzes'&&<>

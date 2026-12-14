@@ -1,6 +1,8 @@
 import React,{useState} from 'react';
 import {State,RecordData} from './domain';
-type Props={s:State;disabled:boolean;act:(a:string,p:RecordData)=>Promise<void>};
+import {pointMode,formatShopPoints} from './shop-points';
+import {ShopPointFields} from './ShopPointFields';
+type Props={s:State;disabled:boolean;act:(a:string,p:RecordData)=>Promise<boolean|void>};
 export function NoticeManager({s,disabled,act}:Props){
  const [editing,setEditing]=useState<RecordData|null>(null),[open,setOpen]=useState(false);
  return <section><div className="row"><h2>공지사항 관리</h2><button disabled={disabled} onClick={()=>{setEditing(null);setOpen(true)}}>+ 공지 작성</button></div>
@@ -10,10 +12,16 @@ export function NoticeManager({s,disabled,act}:Props){
  </section>
 }
 export function ShopManager({s,disabled,act}:Props){
- const[editing,edit]=useState<RecordData|null>(null),[open,O]=useState(false);
- return <section><div className="row"><h2>포인트 상점 품목 관리</h2><button disabled={disabled} onClick={()=>{edit(null);O(true)}}>+ 품목 추가</button></div>
- {open&&<form key={editing?.id||'new'} onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void act('save',{table:'items',id:editing?.id,version:editing?.version,data:{name:String(f.get('name')).trim(),price:Number(f.get('price')),needDate:f.get('needDate')==='on',active:true}})}}><label>품목명<input name="name" defaultValue={editing?.name||''} maxLength={100} required/></label><label>가격 (P)<input name="price" type="number" min="0" max="100000" step="1" defaultValue={editing?.price??10} required/></label><label className="check"><input name="needDate" type="checkbox" defaultChecked={!!editing?.needDate}/>신청 날짜 필수</label><div className="actions"><button disabled={disabled}>저장</button><button type="button" className="secondary" onClick={()=>{edit(null);O(false)}}>편집 취소</button></div></form>}
- {s.items.map(i=><div className="row" key={i.id}><div><b>{i.name} · {i.price} P</b><p>{i.active?'판매 중':'판매 중지'}{i.needDate?' · 날짜 필수':''}</p></div><div className="actions"><button className="secondary" disabled={disabled} onClick={()=>{edit(i);O(true)}}>편집</button><button className="secondary" disabled={disabled} onClick={()=>{if(confirm(i.active?'이 품목을 상점에서 제거할까요? 기존 신청은 유지됩니다.':'품목을 다시 판매할까요?'))void act('save',{table:'items',id:i.id,version:i.version,data:{active:!i.active}})}}>{i.active?'제거':'다시 판매'}</button></div></div>)}
+ const[editing,edit]=useState<RecordData|null>(null),[open,O]=useState(false),[submitting,S]=useState(false),[points,setPoints]=useState<{price:string|number;pointMode:'spend'|'earn'}>({price:10,pointMode:'spend'});
+ function start(item:RecordData|null){edit(item);setPoints({price:item?.price??10,pointMode:item?pointMode(item):'spend'});O(true);}
+ const locked=disabled||submitting;
+ async function submit(event:React.FormEvent<HTMLFormElement>){
+  event.preventDefault();if(locked)return;const f=new FormData(event.currentTarget);S(true);
+  try{if(await act('save',{table:'items',id:editing?.id,version:editing?.version,data:{name:String(f.get('name')).trim(),price:Math.abs(Number(f.get('price'))),pointMode:f.get('pointMode'),needDate:f.get('needDate')==='on',active:true}})===true){edit(null);O(false);}}finally{S(false);}
+ }
+ return <section><div className="row"><h2>포인트 상점 품목 관리</h2><button disabled={locked} onClick={()=>start(null)}>+ 품목 추가</button></div>
+ {open&&<form aria-label="상점 품목 편집" key={editing?.id||'new'} onSubmit={event=>void submit(event)}><label>품목명<input name="name" defaultValue={editing?.name||''} maxLength={100} required disabled={locked}/></label><ShopPointFields price={points.price} pointMode={points.pointMode} disabled={locked} onChange={(price,mode)=>setPoints({price,pointMode:mode})}/><label className="check"><input name="needDate" type="checkbox" defaultChecked={!!editing?.needDate} disabled={locked}/>신청 날짜 필수</label><div className="actions"><button disabled={locked}>{submitting?'저장 중…':'저장'}</button><button type="button" className="secondary" disabled={locked} onClick={()=>{edit(null);O(false)}}>편집 취소</button></div></form>}
+ {s.items.map(i=><div className="row" key={i.id}><div><b>{i.name} · {formatShopPoints(i)}</b><p>{pointMode(i)==='earn'?'포인트 획득':'포인트 소모'} · {i.active?'사용 중':'사용 중지'}{i.needDate?' · 날짜 필수':''}</p></div><div className="actions"><button className="secondary" disabled={locked} onClick={()=>start(i)}>편집</button><button className="secondary" disabled={locked} onClick={()=>{if(confirm(i.active?'이 품목을 상점에서 제거할까요? 기존 신청은 유지됩니다.':'품목을 다시 사용할까요?'))void act('save',{table:'items',id:i.id,version:i.version,data:{active:!i.active}})}}>{i.active?'제거':'다시 사용'}</button></div></div>)}
  </section>
 }
 export function NotificationSettings({s,me,teacher,disabled,act}:Props&{me:RecordData;teacher:boolean}){

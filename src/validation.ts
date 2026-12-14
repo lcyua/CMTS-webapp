@@ -1,6 +1,7 @@
 import type {RecordData, State} from './domain';
 import {validateExamPeriods} from './exam-periods';
 import {validateExamAttachment} from './exam-photo';
+import {pointMode,shopPointDelta} from './shop-points';
 
 export function record(value:unknown,label='입력'):asserts value is RecordData {
  if(!value||typeof value!=='object'||Array.isArray(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value)))throw Error(`${label} 형식을 확인하세요.`);
@@ -73,7 +74,7 @@ export function commandInput(action:unknown,p:unknown,key:unknown):asserts p is 
 }
 
 const settingFields:Record<string,readonly string[]>={
- notices:['title','body','url','important','active'],items:['name','price','needDate','active'],roles:['name','points','uids','active'],
+ notices:['title','body','url','important','active'],items:['name','price','pointMode','needDate','active'],roles:['name','points','uids','active'],
  allowances:['name','points','method','active'],quizzes:['date','question','options','answer','explanation','active'],examTypes:['name','active']
 };
 const metadata=['id','version','createdAt','updatedAt','submittedAt'];
@@ -92,7 +93,7 @@ export function settingData(s:State,table:string,entryId:string,raw:unknown,old:
   text(data.title,'공지 제목',200);text(data.body,'공지 내용',20000);data.important=data.important===undefined?false:boolean(data.important,'중요 공지');data.url=data.url===undefined?'':text(data.url,'첨부 링크',2000,false);
   if(data.url){let url:URL;try{url=new URL(data.url);}catch{throw Error('첨부는 HTTPS 링크만 허용합니다.');}if(url.protocol!=='https:'||url.username||url.password)throw Error('첨부는 HTTPS 링크만 허용합니다.');}
  }
- if(table==='items'){integer(data.price,0,100000,'가격');data.needDate=data.needDate===undefined?false:boolean(data.needDate,'날짜 필수');}
+ if(table==='items'){integer(data.price,0,100000,'포인트 금액');data.pointMode=pointMode(data);shopPointDelta(data);data.needDate=data.needDate===undefined?false:boolean(data.needDate,'날짜 필수');}
  if(table==='roles'){integer(data.points,1,100000,'역할 점수');strings(data.uids,'담당 학생',60,uid=>s.members.some(m=>m.id===uid&&m.active&&m.role==='student'));}
  if(table==='allowances'){integer(data.points,1,100000,'수당 점수');text(data.method,'제출 방법',1000);}
  if(table==='quizzes'){

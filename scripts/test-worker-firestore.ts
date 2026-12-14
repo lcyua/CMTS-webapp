@@ -1,6 +1,6 @@
 /** Real Firestore REST checks. This runner refuses every non-loopback/non-demo target. */
 import assert from 'node:assert/strict';
-import {balance,kstDate,type State} from '../src/domain';
+import {balance,expiry,kstDate,type State} from '../src/domain';
 import {seed} from '../src/seed';
 import {Store,type Document} from '../worker/store';
 import {HISTORY_TABLES,StateRepository,partitionState,findStoredRecord,type Write} from '../worker/state-repository';
@@ -215,7 +215,31 @@ try{
  const finalVault=vaultStore.value(await vaultStore.get(vaultPath)),finalAccount=vaultStore.value(await vaultStore.get(vaultAccountPath));assert.equal(finalVault.source,'self-change');assert.equal(await openStudentPin(vaultClass,finalAccount,finalVault,vaultPepper),'0001');assert.equal(await verifyStudentPinV2('0001',vaultPepper,finalAccount,'student1'),true);
  const nativeViewAudits=[...vaultStore.paths].filter(path=>path.includes('/pinViewAudits/'));assert.equal(nativeViewAudits.length,5);for(const path of nativeViewAudits){const audit=vaultStore.value(await vaultStore.get(path));assert.deepEqual(Object.keys(audit).sort(),['action','actor','at','available','uid']);assert.doesNotMatch(JSON.stringify(audit),/"0123"|"9876"|"0001"/);}
  check('native encrypted PIN capture, missing-document verify, private reveal audit and self-change atomic vault update');
- console.log(JSON.stringify({ok:true,project,host,checks:10,syntheticDocuments:[...stores].reduce((count,item)=>count+item.paths.size,0),productionAccess:false}));
+
+ const shopClass='worker-rest-shop-'+suffix,shopStore=new EmulatorStore(shopClass),shopRepository=new StateRepository(shopStore,shopClass),shopState=fixture();
+ shopState.items.push({id:'synthetic-earning',name:'Synthetic earning task',price:125,pointMode:'earn',needDate:false,active:true,version:1});
+ await shopStore.put([{path:shopRepository.statePath,value:shopState,previous:null}]);
+ await shopRepository.execute('student1','shop',{itemId:'synthetic-earning'},'native-earning-request',now);
+ const earningView=await shopRepository.readState('student1'),earningRequest=earningView.requests[0];
+ assert.equal(earningRequest.pointMode,'earn');assert.equal(earningRequest.price,125);assert.deepEqual(earningRequest.allocations,[]);assert.deepEqual(balance(earningView,'student1',now),{available:0,reserved:0});
+ assert.equal(shopStore.value(await shopStore.get(shopRepository.statePath)).requests.length,0,'Pending earning request has migrated to history.');
+ await shopRepository.execute('teacher','save',{table:'items',id:'synthetic-earning',version:1,data:{name:'Changed after submission',price:900,pointMode:'spend'}},'native-earning-edit',now+1);
+ await assert.rejects(shopRepository.execute('student2','requestStatus',{id:earningRequest.id,status:'approved',version:1},'native-earning-forbidden',now+2),/교사/);
+ const earningApproval={id:earningRequest.id,status:'approved',version:1,reason:'Synthetic work verified'},earningAt=now+60000;
+ const approvalKeys=['native-earning-race-one','native-earning-race-two'];
+ const earningResults=await Promise.allSettled(approvalKeys.map(key=>shopRepository.execute('teacher','requestStatus',earningApproval,key,earningAt)));
+ assert.equal(earningResults.filter(result=>result.status==='fulfilled').length,1);assert.equal(earningResults.filter(result=>result.status==='rejected').length,1);
+ const grantedLots=(await shopRepository.listHistory('teacher','lots')).records;assert.equal(grantedLots.length,1);assert.equal(grantedLots[0].total,125);assert.equal(grantedLots[0].acquiredAt,earningAt);assert.equal(grantedLots[0].expiresAt,expiry(earningAt));
+ const grantedStored=(await findStoredRecord(shopStore,shopClass,'lots',grantedLots[0].id))!,grantedMirror=shopStore.value(await shopStore.get(`classes/${shopClass}/members/student1/history_lots/${grantedStored.path.split('/').at(-1)}`));assert.deepEqual(grantedMirror.record,grantedStored.record);
+ const grantedRequest=(await findStoredRecord(shopStore,shopClass,'requests',earningRequest.id))!,requestMirror=shopStore.value(await shopStore.get(`classes/${shopClass}/members/student1/history_requests/${grantedRequest.path.split('/').at(-1)}`));assert.deepEqual(requestMirror.record,grantedRequest.record);assert.equal(grantedRequest.record.pointMode,'earn');assert.equal(grantedRequest.record.price,125);assert.equal(grantedRequest.record.name,'Synthetic earning task');
+ const earningMeta=shopStore.value(await shopStore.get(shopRepository.statePath))._storage;assert.equal(earningMeta.counts.lots,1);assert.deepEqual(earningMeta.balances.student1[String(expiry(earningAt))],{available:125,reserved:0});
+ const winningKey=approvalKeys[earningResults.findIndex(result=>result.status==='fulfilled')];assert.equal((await shopRepository.execute('teacher','requestStatus',earningApproval,winningKey,earningAt+1)).duplicate,true);
+ assert.equal((await shopRepository.listHistory('teacher','lots')).records.length,1);assert.equal((await shopRepository.listHistory('student1','events')).records.filter(event=>event.type==='grant').length,1);
+ await shopRepository.execute('student1','shop',{itemId:'test-item'},'native-legacy-spend',earningAt+2);
+ const legacySpending=(await shopRepository.readState('student1')).requests.find(request=>request.status==='pending')!;assert.equal(legacySpending.pointMode,'spend');assert.equal(legacySpending.price,40);assert.deepEqual(balance(await shopRepository.readState('student1'),'student1',earningAt+2),{available:85,reserved:40});
+ await shopRepository.execute('student1','requestStatus',{id:legacySpending.id,status:'cancelled',version:1},'native-legacy-spend-cancel',earningAt+3);assert.deepEqual(balance(await shopRepository.readState('student1'),'student1',earningAt+3),{available:125,reserved:0});
+ check('native archived earning snapshot, concurrent approval grant, owner mirrors, balance metadata and legacy spending');
+ console.log(JSON.stringify({ok:true,project,host,checks:11,syntheticDocuments:[...stores].reduce((count,item)=>count+item.paths.size,0),productionAccess:false}));
 }catch(error){mainErrors.push(error);throw error;
 }finally{
  const cleanupErrors:unknown[]=[];

@@ -1,6 +1,7 @@
 import {boolean,calendarDate,calendarMonth,clockTime,commandInput,id,integer,settingData,strings,text} from './validation';
 import {examTimesConflict} from './exam-time';
 import {defaultExamTypes} from './exam-types';
+import {pointMode,shopPointDelta} from './shop-points';
 export type RecordData = Record<string, any>;
 export interface State { members:RecordData[]; notices:RecordData[]; items:RecordData[]; roles:RecordData[]; allowances:RecordData[]; lots:RecordData[]; events:RecordData[]; requests:RecordData[]; quizzes:RecordData[]; attempts:RecordData[]; exams:RecordData[]; examTypes:RecordData[]; plans:RecordData[]; inbox:RecordData[]; audits:RecordData[]; payouts:RecordData[]; settings:RecordData[] }
 export const tables: (keyof State)[]=['members','notices','items','roles','allowances','lots','events','requests','quizzes','attempts','exams','examTypes','plans','inbox','audits','payouts','settings'];
@@ -25,10 +26,10 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
   if(category&&recipient&&policy?.[category]!==false&&recipient.notifications?.enabled!==false)add('inbox',{uid,title:'포인트 알림',body:reason,category,eventId,at:now,read:false});
   return eventId;
  };
- const grant=(uid:string,amount:number,reason:string,entryId:string)=>{
+ const grant=(uid:string,amount:number,reason:string,entryId:string,extra:RecordData={})=>{
   if(s.lots.some(l=>l.id===entryId))return;
   integer(amount,1,100000,'지급액');
-  const eventId=event(uid,'grant',amount,reason);
+  const eventId=event(uid,'grant',amount,reason,extra);
   add('lots',{uid,total:amount,available:amount,reserved:0,spent:0,expired:0,acquiredAt:now,expiresAt:expiry(now),eventId},entryId);
  };
  const allocate=(uid:string,amount:number,reserve:boolean)=>{
@@ -46,16 +47,27 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
   if(s.requests.filter(r=>r.uid===actor&&r.status==='pending').length>=20)throw Error('처리 대기 중인 상점 신청은 학생당 20건까지 가능합니다.');
   if(p.date!==undefined&&p.date!==''&&(!calendarDate(p.date)||p.date<kstDate(now)))throw Error('오늘 이후의 희망일을 선택하세요.');
   if(item.needDate&&(!calendarDate(p.date)||p.date<kstDate(now)))throw Error('오늘 이후의 희망일을 선택하세요.');
-  const allocations=allocate(actor,item.price,true);
-  add('requests',{uid:actor,itemId:item.id,name:item.name,price:item.price,date:p.date||'',status:'pending',at:now,version:1,allocations});event(actor,'reserve',-item.price,item.name+' 신청');
+  const mode=pointMode(item);shopPointDelta(item);
+  const allocations=mode==='spend'?allocate(actor,item.price,true):[];
+  add('requests',{uid:actor,itemId:item.id,name:item.name,price:item.price,pointMode:mode,date:p.date||'',status:'pending',at:now,version:1,allocations});event(actor,mode==='spend'?'reserve':'earnRequest',mode==='spend'?-item.price:0,item.name+' 신청');
  }else if(action==='requestStatus'){
   const r=s.requests.find(r=>r.id===p.id);if(!r||r.status!=='pending'||r.version!==p.version)throw Error('이미 처리되었거나 변경된 신청입니다.');
   if(p.status==='cancelled'){if(r.uid!==actor)throw Error('본인 신청만 취소할 수 있습니다.');}else{requireTeacher();if(!['approved','rejected'].includes(p.status))throw Error('잘못된 처리 상태입니다.');}
-  if(!Array.isArray(r.allocations))throw Error('예약 포인트 기록을 확인하세요.');
-  const seen=new Set<string>();
-  for(const a of r.allocations){const lot=s.lots.find(l=>l.id===a.lotId);if(!lot||lot.uid!==r.uid||seen.has(a.lotId)||!Number.isSafeInteger(a.amount)||a.amount<0||!Number.isSafeInteger(lot.reserved)||lot.reserved<a.amount)throw Error('예약 포인트 기록을 확인하세요.');seen.add(a.lotId);}
-  for(const a of r.allocations){const lot=s.lots.find(l=>l.id===a.lotId)!;lot.reserved-=a.amount;if(p.status==='approved')lot.spent+=a.amount;else lot[lot.expiresAt>now?'available':'expired']+=a.amount;}
-  Object.assign(r,{status:p.status,version:r.version+1,actor,reason:p.reason||'',processedAt:now});event(r.uid,p.status,p.status==='approved'?0:r.price,r.name+' '+p.status,{requestId:r.id});
+  const mode=pointMode(r);shopPointDelta(r);
+  if(!Array.isArray(r.allocations)||mode==='earn'&&r.allocations.length)throw Error('예약 포인트 기록을 확인하세요.');
+  if(mode==='earn'){
+   if(p.status==='approved'){
+    if(!s.members.some(m=>m.id===r.uid&&m.role==='student'&&m.active&&m.deletedAt===undefined))throw Error('활성 학생에게만 포인트를 지급할 수 있습니다.');
+    grant(r.uid,r.price,r.name+' 승인','shop_reward_'+r.id,{requestId:r.id});
+   }else event(r.uid,p.status,0,r.name+' '+p.status,{requestId:r.id});
+  }else{
+   const seen=new Set<string>();let total=0;
+   for(const a of r.allocations){const lot=s.lots.find(l=>l.id===a.lotId);if(!lot||lot.uid!==r.uid||seen.has(a.lotId)||!Number.isSafeInteger(a.amount)||a.amount<0||!Number.isSafeInteger(lot.reserved)||lot.reserved<a.amount)throw Error('예약 포인트 기록을 확인하세요.');seen.add(a.lotId);total+=a.amount;}
+   if(total!==r.price)throw Error('예약 포인트 금액이 일치하지 않습니다.');
+   for(const a of r.allocations){const lot=s.lots.find(l=>l.id===a.lotId)!;lot.reserved-=a.amount;if(p.status==='approved')lot.spent+=a.amount;else lot[lot.expiresAt>now?'available':'expired']+=a.amount;}
+   event(r.uid,p.status,p.status==='approved'?0:r.price,r.name+' '+p.status,{requestId:r.id});
+  }
+  Object.assign(r,{status:p.status,version:r.version+1,actor,reason:p.reason||'',processedAt:now});
  }else if(action==='points'){
   requireTeacher();if(!activeStudent(p.uid))throw Error('대상 학생을 확인하세요.');text(p.reason,'지급·차감 사유',1000);
   if(!Number.isSafeInteger(p.amount)||!p.amount||Math.abs(p.amount)>100000)throw Error('정수 금액과 사유가 필요합니다.');
