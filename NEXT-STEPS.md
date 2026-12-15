@@ -1,6 +1,6 @@
 ## 2026-12-15 청소 다중 배정·임원 보상·전체 PIN 초기화
 
-**구현·검증 완료 / 새 서버·Hosting 배포 진행 중**
+**새 서버 배포·공개 검사 완료 / 최신 Hosting ZIP PC 실행 대기**
 
 - 한 청소구역에 여러 학생을 배정하고, 교사만 학생 1명당 월간 포인트를 수정합니다. 청소 관리 위임 학생은 배정과 새 구역 추가를 할 수 있으며 기존 이름·포인트는 바꿀 수 없습니다. 새 학생 추가 구역은 0 P입니다. 저장은 Firestore 호환 `groups:[{uids:[...]}]`이며 기존 대표 assignments를 유지하고 오래된 화면의 다중 배정 덮어쓰기를 거부합니다.
 - 실장·부실장 체크박스와 각각 월간 포인트를 추가했습니다. 직책과 좌석/청소 권한은 별도입니다. 기존 역할 ID·지급 이력을 보존합니다.
@@ -9,11 +9,15 @@
 - 비활성→0000 초기화→재활성화 후 로그인되도록 활성 변경과 로그인 매핑/세션을 원자적으로 동기화했습니다. 권한만 수정하면 자격증명에 접근하지 않습니다.
 - 검증 **323/323** 단위·합성 HTTP, TypeScript·운영 빌드·Worker strict·Functions 빌드 통과. 실제 Firestore Emulator **13/13**, 합성 문서 **1,365개** 삭제·재확인, productionAccess:false입니다. 전체 Chromium UI **8/8**, 390px overflow없음·JS error0이고 청소 컴포넌트 별도 5개도 통과했습니다.
 - 이전 미완료 Emulator 로그는 nested array 오류가 있었으며, 새 저장 형식과 활성 매핑 수정 뒤 `/workspace/work/class-management-emulator-final.log`에서 최종 성공을 확인했습니다. 실제 학생정보/PIN/잔액을 조회하거나 변경하지 않았습니다.
-- 상세 운영: [학급 관리](docs/CLASS-MANAGEMENT.md). 최종 배포 서버/Hosting 버전과 새 ZIP은 후속 기록합니다. 이 묶음은 이전 학생 포인트 숨김·상점 소모/획득·PIN 변경 기능을 모두 포함합니다.
+- 소스 `76cc1a3bc35fc04bd99b9d9e2a1fc378a9d61810`, Worker `580ec4dc-bf55-4ed1-8c94-4f495106524e`, 시작 1ms입니다. 기존 비밀값·푸시·cron을 `--keep-vars`로 유지했습니다. 공개 검사 **9/9**: health configured=true·classManagement=1·기존 기능 유지, no-store, 익명 전체 초기화/개별 변경/PIN 조회/state401·외부 Origin403·preflight204입니다. 실제 학생 초기화·보상·활성 변경을 실행하지 않았습니다.
+- 최신 `wooriban-class-management-2026-12-15.zip`: 332509바이트·18파일, SHA-256 `23866f27660b6125c60e7f5decef343a3d20f77d09c899781a2f50968cf1dc8d`, main `index-biU9qBNa.js`입니다. 파일·새 서버 확인 후 고정 프로젝트의 Hosting만 배포합니다. 이전 모든 학생/상점/PIN 수정도 포함합니다.
+- [비공개 Drive ZIP](https://drive.google.com/file/d/1lQbyAZLcPJsmrKOil7pgz1QeqZZY_jkk/view?usp=drivesdk) 저장 후 크기·SHA-256 일치, owner sh191412@gmail.com 한 명·shared=false를 확인했습니다. 학생정보·PIN 전달 파일·서버 키·Functions는 포함하지 않습니다.
+- Firebase CLI에 승인된 계정이 없어 화면은 PC의 `deploy-windows.cmd` 또는 `bash deploy-mac-linux.sh` 실행이 필요합니다. 현재 실제 Hosting은 앞선 상점 버전 `index-pr6mPPnL.js`이며 11개 runtime 파일의 SHA-256이 12-14 ZIP과 일치합니다. 새 학급 관리 화면은 아직 미반영으로, 사용자 배포 완료와 새 파일 반영 확인 후 완료 기록합니다.
+- 상세 운영: [학급 관리](docs/CLASS-MANAGEMENT.md).
 
 ## 2026-12-14 학생 포인트 화면·상점 소모/획득
 
-**서버 배포·공개 검사 완료 / 새 Hosting ZIP PC 실행 대기**
+**상점 서버·Hosting 실제 반영 확인 완료 (12-15 공개 파일 검사)**
 
 - 학생 ‘포인트’에서 지급항목 탭/내용을 없애고 본인 잔액·예약·변동 내역을 바로 표시합니다. 교사 지급항목/개별 지급·차감은 유지합니다.
 - 교사 상점 편집·설정의 상점 편집에 소모/획득 단일 선택과 부호 입력을 넣었습니다. 소모 `-100 P`, 획득 `+100 P`를 품목·신청·과거 내역에 일관되게 표시합니다. 저장 성공 때 편집창을 닫고 실패 때 입력을 유지합니다.
