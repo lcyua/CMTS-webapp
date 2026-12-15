@@ -11,6 +11,9 @@ import {syntheticPhoto} from '../tests/helpers/exam-photo-fixture';
 import {makeSnapshot,validateSnapshot,type PhotoBackup} from './maintenance-core';
 import {changeStudentPassword,changeOwnStudentPassword,verifyStudentPinV2} from '../worker/student-password';
 import {changeStudentMembership} from '../worker/student-membership';
+import {resetAllStudentPasswords} from '../worker/student-password-reset';
+import {changeStudentAccess} from '../worker/student-access';
+import {groupsOf} from '../src/cleaning-plan';
 import {captureVerifiedStudentPin,revealStudentPin,studentPinVaultPath,openStudentPin} from '../worker/student-pin-vault';
 
 const project='demo-worker-firestore';
@@ -24,6 +27,7 @@ globalThis.fetch=(async(input,init)=>{
  if(!url.startsWith(`http://${host}/v1/projects/${project}/databases/(default)/documents`))throw Error('The emulator test refuses external network access.');
  const response=await nativeFetch(input,{...init,redirect:'error'});
  if(!response.ok&&url.endsWith(':runQuery'))console.error('EMULATOR_QUERY_ERROR',JSON.stringify({url,query:JSON.parse(String(init?.body)),response:await response.clone().json()}));
+ if(!response.ok&&url.endsWith(':commit')){const error=await response.clone().json() as any;if(error?.error?.status==='INVALID_ARGUMENT')console.error('EMULATOR_COMMIT_ERROR',JSON.stringify({status:error.error.status,message:error.error.message,writes:JSON.parse(String(init?.body)).writes?.length}));}
  return response;
 }) as typeof fetch;
 const suffix=Date.now().toString(36)+'-'+crypto.randomUUID().slice(0,8);
@@ -239,7 +243,53 @@ try{
  const legacySpending=(await shopRepository.readState('student1')).requests.find(request=>request.status==='pending')!;assert.equal(legacySpending.pointMode,'spend');assert.equal(legacySpending.price,40);assert.deepEqual(balance(await shopRepository.readState('student1'),'student1',earningAt+2),{available:85,reserved:40});
  await shopRepository.execute('student1','requestStatus',{id:legacySpending.id,status:'cancelled',version:1},'native-legacy-spend-cancel',earningAt+3);assert.deepEqual(balance(await shopRepository.readState('student1'),'student1',earningAt+3),{available:125,reserved:0});
  check('native archived earning snapshot, concurrent approval grant, owner mirrors, balance metadata and legacy spending');
- console.log(JSON.stringify({ok:true,project,host,checks:11,syntheticDocuments:[...stores].reduce((count,item)=>count+item.paths.size,0),productionAccess:false}));
+
+ const classManagementId='worker-rest-class-management-'+suffix,classManagementStore=new EmulatorStore(classManagementId),classManagementRepository=new StateRepository(classManagementStore,classManagementId),classManagementState=fixture();
+ classManagementState.members.find(member=>member.id==='student2')!.delegations=['cleaning'];
+ const cleaningAccountPath=`classes/${classManagementId}/pinAccounts/${await digest(classManagementId+':00001')}`;
+ await classManagementStore.put([{path:classManagementRepository.statePath,value:classManagementState,previous:null},{path:cleaningAccountPath,value:{uid:'student1',studentNo:'00001',active:true,scheme:'firebase-password-v1',salt:'a'.repeat(32),authEmail:'student1@students.wooriban-2027.invalid',version:1,createdAt:now},previous:null}]);
+ await classManagementRepository.execute('teacher','plan',{id:'cleaning',version:1,groups:[['student1','student2'],[],[],[]],labels:['Shared','Back','Hall','Windows'],points:[10,99,0,0]},'native-shared-cleaning',now);
+ await classManagementRepository.execute('student2','plan',{id:'cleaning',version:2,groups:[['student1','student2'],[],[],[],[]],labels:['Shared','Back','Hall','Windows','Delegated new zone']},'native-delegated-cleaning',now+1);
+ let classCleaning=classManagementStore.value(await classManagementStore.get(classManagementRepository.statePath)).plans.find((plan:any)=>plan.id==='cleaning');assert.deepEqual(classCleaning.points,[10,99,0,0,0]);assert.deepEqual(groupsOf(classCleaning)[0],['student1','student2']);
+ await assert.rejects(classManagementRepository.execute('student2','plan',{id:'cleaning',version:3,groups:groupsOf(classCleaning),labels:classCleaning.labels,points:[500,99,0,0,0]},'native-forged-cleaning-points',now+2),/교사/);
+ await classManagementRepository.execute('teacher','leadership',{president:{uid:'student1',points:30,roleId:null,version:null},vicePresident:{uid:'student2',points:20,roleId:null,version:null}},'native-leadership',now+2);
+ await Promise.all(['native-combined-one','native-combined-two'].map(key=>classManagementRepository.execute('teacher','payout',{month:'2027-03'},key,now+3)));
+ assert.deepEqual(balance(await classManagementRepository.readState('student1'),'student1',now),{available:40,reserved:0});assert.deepEqual(balance(await classManagementRepository.readState('student2'),'student2',now),{available:30,reserved:0});
+ let combinedPayouts=(await classManagementRepository.listHistory('teacher','payouts')).records;assert.equal(combinedPayouts.length,4);assert.equal(combinedPayouts.filter(row=>row.kind==='cleaning').length,2);assert.equal((await classManagementRepository.listHistory('teacher','lots')).records.length,4);
+ await classManagementRepository.execute('teacher','plan',{id:'cleaning',version:3,groups:[[],['student1','student2'],[],[],[]],labels:classCleaning.labels,points:classCleaning.points},'native-move-cleaning-zone',now+4);
+ await classManagementRepository.execute('teacher','payout',{month:'2027-03'},'native-moved-month-replay',now+5);assert.equal((await classManagementRepository.listHistory('teacher','lots')).records.length,4);
+ await changeStudentMembership(classManagementRepository,'teacher','memberDelete',{uid:'student1',version:1,previousStudentNo:'00001'},'native-group-member-delete',now+6);
+ classCleaning=classManagementStore.value(await classManagementStore.get(classManagementRepository.statePath)).plans.find((plan:any)=>plan.id==='cleaning');assert.deepEqual(groupsOf(classCleaning)[1],['student2']);assert.equal(classCleaning.assignments[1],'student2');assert.equal((await classManagementRepository.listHistory('teacher','payouts')).records.length,4);
+ check('native cleaning groups, delegated append, combined monthly reward deduplication and peer-preserving deletion');
+
+ const resetClass='worker-rest-reset-all-'+suffix,resetStore=new EmulatorStore(resetClass),resetRepository=new StateRepository(resetStore,resetClass),resetState=fixture(),resetPepper='synthetic-native-class-reset-pepper-'.repeat(3);
+ resetState.members.push({id:'student3',studentNo:'00003',name:'Synthetic inactive reset target',role:'student',active:false,delegations:[]},{id:'student4',studentNo:'00004',name:'Synthetic deleted excluded target',role:'student',active:false,deletedAt:1,delegations:[]});
+ const resetPinPath=async(studentNo:string)=>`classes/${resetClass}/pinAccounts/${await digest(resetClass+':'+studentNo)}`,resetPushPath=async(uid:string)=>`classes/${resetClass}/pushUsers/${await digest(uid)}`;
+ const resetWrites:Write[]=[{path:resetRepository.statePath,value:resetState,previous:null}];
+ for(const member of resetState.members.filter(member=>member.role==='student'))resetWrites.push({path:await resetPinPath(member.studentNo),value:{uid:member.id,studentNo:member.studentNo,active:true,scheme:'firebase-password-v1',salt:'d'.repeat(32),authEmail:`${member.id}@students.wooriban-2027.invalid`,version:1,createdAt:now},previous:null},{path:await resetPushPath(member.id),value:{devices:[{deviceId:'synthetic-'+member.id,token:'synthetic-token'}],updatedAt:now},previous:null});
+ await resetStore.put(resetWrites);
+ const oldResetSession=new StateRepository(resetStore,resetClass,{uid:'student1'});await oldResetSession.readState('student1');
+ const resetInput={students:resetState.members.filter(member=>member.role==='student'&&member.deletedAt===undefined).map(member=>({uid:member.id,version:member.profileVersion??1,previousStudentNo:member.studentNo}))};
+ const excludedResetAccount=resetStore.value(await resetStore.get(await resetPinPath('00004')));
+ const resetResults=await Promise.all(Array.from({length:2},()=>resetAllStudentPasswords(resetRepository,'teacher',resetInput,'native-all-reset',resetPepper,now+1)));assert.equal(resetResults.filter(result=>!result.duplicate).length,1);
+ const resetAfter=resetStore.value(await resetStore.get(resetRepository.statePath));
+ for(const target of resetInput.students){const account=resetStore.value(await resetStore.get(await resetPinPath(target.previousStudentNo))),member=resetAfter.members.find((member:any)=>member.id===target.uid);assert.equal(account.uid,target.uid);assert.equal(account.version,2);assert.equal(account.authEmail,`${target.uid}@students.wooriban-2027.invalid`);assert.equal(account.loginRevision,member.loginRevision);assert.equal(account.active,member.active);assert.equal(await verifyStudentPinV2('0000',resetPepper,{...account,active:true},target.uid),true);assert.equal(await openStudentPin(resetClass,account,resetStore.value(await resetStore.get(await studentPinVaultPath(resetClass,target.uid))),resetPepper),'0000');assert.deepEqual(resetStore.value(await resetStore.get(await resetPushPath(target.uid))).devices,[]);}
+ assert.equal(resetAfter.members.find((member:any)=>member.id==='student3').active,false);assert.deepEqual(resetStore.value(await resetStore.get(await resetPinPath('00004'))),excludedResetAccount);assert.equal(resetStore.value(await resetStore.get(await resetPushPath('student4'))).devices.length,1);
+ await assert.rejects(oldResetSession.readState('student1'),/다시 로그인/);const resetRevision=resetAfter.members.find((member:any)=>member.id==='student1').loginRevision;await new StateRepository(resetStore,resetClass,{uid:'student1',loginRevision:resetRevision}).readState('student1');
+ const resetAudits=(await resetRepository.listHistory('teacher','audits')).records;assert.equal(resetAudits.filter(row=>row.action==='memberPasswordsReset').length,1);assert.doesNotMatch(JSON.stringify(resetAudits),/"0000"|newPin|verifier|salt|authEmail/);
+ const inactiveResetAccount=resetStore.value(await resetStore.get(await resetPinPath('00003'))),inactiveResetVault=resetStore.value(await resetStore.get(await studentPinVaultPath(resetClass,'student3'))),inactiveResetSession=new StateRepository(resetStore,resetClass,{uid:'student3',loginRevision:inactiveResetAccount.loginRevision});
+ await changeStudentAccess(resetRepository,'teacher',{uid:'student3',active:true,delegations:[]},'native-reactivate-after-reset',now+2);
+ const activatedResetAccount=resetStore.value(await resetStore.get(await resetPinPath('00003'))),activatedResetMember=resetStore.value(await resetStore.get(resetRepository.statePath)).members.find((member:any)=>member.id==='student3');
+ assert.equal(activatedResetAccount.active,true);assert.equal(activatedResetAccount.version,inactiveResetAccount.version+1);assert.equal(activatedResetAccount.loginRevision,activatedResetMember.loginRevision);assert.notEqual(activatedResetAccount.loginRevision,inactiveResetAccount.loginRevision);assert.equal(activatedResetAccount.verifier,inactiveResetAccount.verifier);assert.equal(activatedResetAccount.salt,inactiveResetAccount.salt);assert.equal(await verifyStudentPinV2('0000',resetPepper,activatedResetAccount,'student3'),true);assert.deepEqual(resetStore.value(await resetStore.get(await studentPinVaultPath(resetClass,'student3'))),inactiveResetVault);
+ await assert.rejects(inactiveResetSession.readState('student3'),/다시 로그인/);await new StateRepository(resetStore,resetClass,{uid:'student3',loginRevision:activatedResetMember.loginRevision}).readState('student3');
+ assert.equal((await changeStudentAccess(resetRepository,'teacher',{uid:'student3',active:true,delegations:[]},'native-reactivate-after-reset',now+3)).duplicate,true);
+
+ const resetBeforeFailure=resetStore.value(await resetStore.get(await resetPinPath('00001'))),missingResetPath=await resetPinPath('00002');await resetStore.request(`${resetStore.base}:commit`,{method:'POST',body:JSON.stringify({writes:[{delete:`projects/${project}/databases/(default)/documents/${missingResetPath}`}]})});
+ const failureInput={students:resetStore.value(await resetStore.get(resetRepository.statePath)).members.filter((member:any)=>member.role==='student'&&member.deletedAt===undefined).map((member:any)=>({uid:member.id,version:member.profileVersion??1,previousStudentNo:member.studentNo}))};
+ await assert.rejects(resetAllStudentPasswords(resetRepository,'teacher',failureInput,'native-reset-missing-account',resetPepper,now+2));assert.deepEqual(resetStore.value(await resetStore.get(await resetPinPath('00001'))),resetBeforeFailure);
+ check('native atomic all-student reset, inactive reactivation, deleted boundaries, concurrent replay, vaults and old-session rejection');
+
+ console.log(JSON.stringify({ok:true,project,host,checks:13,syntheticDocuments:[...stores].reduce((count,item)=>count+item.paths.size,0),productionAccess:false}));
 }catch(error){mainErrors.push(error);throw error;
 }finally{
  const cleanupErrors:unknown[]=[];

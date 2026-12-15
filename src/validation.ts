@@ -2,6 +2,7 @@ import type {RecordData, State} from './domain';
 import {validateExamPeriods} from './exam-periods';
 import {validateExamAttachment} from './exam-photo';
 import {pointMode,shopPointDelta} from './shop-points';
+import {validateLeadershipInput} from './leadership';
 
 export function record(value:unknown,label='입력'):asserts value is RecordData {
  if(!value||typeof value!=='object'||Array.isArray(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value)))throw Error(`${label} 형식을 확인하세요.`);
@@ -31,8 +32,8 @@ export function strings(value:unknown,label:string,max:number,allowed?:(value:st
 
 const commandFields:Record<string,readonly string[]>={
  shop:['itemId','date'],requestStatus:['id','status','version','reason'],points:['uid','amount','reason'],payout:['month'],quiz:['choice','version'],
- examCatalog:[],exam:['id','version','typeId','date','start','end','periodStart','periodEnd','attachment'],examStatus:['id','status','version','reason'],plan:['id','version','assignments','labels'],
- save:['table','id','version','data'],member:['uid','active','delegations'],memberProfile:['uid','name','studentNo','previousStudentNo','version'],memberNames:['changes'],memberDelete:['uid','version','previousStudentNo','loginRevision'],memberRestore:['uid','version','previousStudentNo','loginRevision'],memberPassword:['uid','version','previousStudentNo','loginRevision'],memberPasswordSelf:['uid','version','previousStudentNo','loginRevision'],preferences:['enabled'],notify:['uids','body'],read:['id']
+ examCatalog:[],exam:['id','version','typeId','date','start','end','periodStart','periodEnd','attachment'],examStatus:['id','status','version','reason'],plan:['id','version','assignments','groups','labels','points'],
+ leadership:['president','vicePresident'],memberPasswordsReset:['students'],save:['table','id','version','data'],member:['uid','active','delegations'],memberAccess:['uid','active','delegations','loginRevision'],memberProfile:['uid','name','studentNo','previousStudentNo','version'],memberNames:['changes'],memberDelete:['uid','version','previousStudentNo','loginRevision'],memberRestore:['uid','version','previousStudentNo','loginRevision'],memberPassword:['uid','version','previousStudentNo','loginRevision'],memberPasswordSelf:['uid','version','previousStudentNo','loginRevision'],preferences:['enabled'],notify:['uids','body'],read:['id']
 };
 export function commandInput(action:unknown,p:unknown,key:unknown):asserts p is RecordData {
  if(typeof action!=='string'||!Object.hasOwn(commandFields,action))throw Error('지원하지 않는 명령입니다.');
@@ -50,11 +51,29 @@ export function commandInput(action:unknown,p:unknown,key:unknown):asserts p is 
   if(p.attachment!==undefined)validateExamAttachment(p.attachment);
  }
  if(action==='plan'){
-  if(!Array.isArray(p.assignments)||p.assignments.some((uid:unknown)=>typeof uid!=='string'||uid.length>300))throw Error('배정 학생 목록을 확인하세요.');
+  if(p.assignments===undefined&&p.groups===undefined)throw Error('배정 학생 목록을 확인하세요.');
+  if(Array.isArray(p.assignments)&&p.assignments.length>60)throw Error('배정 구역은 최대 60개까지 설정할 수 있습니다.');
+  if(p.assignments!==undefined&&(!Array.isArray(p.assignments)||p.assignments.some((uid:unknown)=>typeof uid!=='string'||uid.length>300)))throw Error('배정 학생 목록을 확인하세요.');
+  if(p.groups!==undefined){
+   if(!Array.isArray(p.groups)||p.groups.length<1||p.groups.length>60)throw Error('청소구역은 1~60개까지 설정할 수 있습니다.');
+   for(const group of p.groups)strings(group,'구역 담당 학생',60,uid=>/^[-A-Za-z0-9_]{1,300}$/.test(uid));
+  }
+  if(p.points!==undefined){if(!Array.isArray(p.points)||p.points.length<1||p.points.length>60)throw Error('청소구역 포인트를 확인하세요.');for(const amount of p.points)integer(amount,0,100000,'청소구역 포인트');}
   if(p.labels!==undefined){
    if(!Array.isArray(p.labels)||p.labels.length<1||p.labels.length>60)throw Error('청소구역은 1~60개까지 설정할 수 있습니다.');
    const labels=p.labels.map((label:unknown)=>text(label,'청소구역 이름',100).trim().normalize('NFC'));
    if(new Set(labels).size!==labels.length)throw Error('청소구역 이름은 중복할 수 없습니다.');
+  }
+ }
+ if(action==='memberAccess'&&(typeof p.loginRevision!=='string'||!/^[a-f0-9]{64}$/.test(p.loginRevision)))throw Error('학생 활성 상태 변경 정보를 확인하세요.');
+ if(action==='leadership'){validateLeadershipInput(p);return;}
+ if(action==='memberPasswordsReset'){
+  if(!Array.isArray(p.students)||p.students.length<1||p.students.length>60)throw Error('초기화할 학생 목록을 확인하세요.');
+  const selected=new Set<string>();
+  for(const target of p.students){
+   record(target,'초기화할 학생');fields(target,['uid','version','previousStudentNo','loginRevision'],'초기화할 학생');
+   id(target.uid,'학생');integer(target.version,1,2147483646,'학생정보 버전');
+   if(typeof target.previousStudentNo!=='string'||!/^\d{1,30}$/.test(target.previousStudentNo)||typeof target.loginRevision!=='string'||!/^[a-f0-9]{64}$/.test(target.loginRevision)||selected.has(target.uid))throw Error('초기화할 학생정보를 확인하세요.');selected.add(target.uid);
   }
  }
  if(action==='memberNames'){
@@ -94,7 +113,7 @@ export function settingData(s:State,table:string,entryId:string,raw:unknown,old:
   if(data.url){let url:URL;try{url=new URL(data.url);}catch{throw Error('첨부는 HTTPS 링크만 허용합니다.');}if(url.protocol!=='https:'||url.username||url.password)throw Error('첨부는 HTTPS 링크만 허용합니다.');}
  }
  if(table==='items'){integer(data.price,0,100000,'포인트 금액');data.pointMode=pointMode(data);shopPointDelta(data);data.needDate=data.needDate===undefined?false:boolean(data.needDate,'날짜 필수');}
- if(table==='roles'){integer(data.points,1,100000,'역할 점수');strings(data.uids,'담당 학생',60,uid=>s.members.some(m=>m.id===uid&&m.active&&m.role==='student'));}
+ if(table==='roles'){integer(data.points,0,100000,'역할 점수');strings(data.uids,'담당 학생',60,uid=>s.members.some(m=>m.id===uid&&m.active&&m.role==='student'));}
  if(table==='allowances'){integer(data.points,1,100000,'수당 점수');text(data.method,'제출 방법',1000);}
  if(table==='quizzes'){
   if(!calendarDate(data.date))throw Error('문제 날짜를 확인하세요.');text(data.question,'문제',2000);

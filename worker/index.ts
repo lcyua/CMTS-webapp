@@ -12,6 +12,8 @@ import {changeStudentMembership} from './student-membership';
 import {changeStudentPassword,changeOwnStudentPassword,studentCredential,verifyStudentPinV2,STUDENT_PIN_V2} from './student-password';
 import {captureVerifiedStudentPin,revealStudentPin,StudentPinViewRateLimitError} from './student-pin-vault';
 import {validateOwnStudentPasswordInput} from '../src/student-password';
+import {changeStudentAccess} from './student-access';
+import {resetAllStudentPasswords} from './student-password-reset';
 import {StudentSessionError} from './student-session';
 interface Env {FIREBASE_PROJECT_ID:string;CLASS_ID:string;ALLOWED_ORIGINS:string;FIREBASE_WEB_API_KEY:string;FIREBASE_SERVICE_ACCOUNT:string;STUDENT_PIN_PEPPER:string;PUSH_ENABLED?:string;WEB_PUSH_VAPID_PUBLIC_KEY?:string}
 function clientPushConfig(env:Env){const key=env.WEB_PUSH_VAPID_PUBLIC_KEY||'';const enabled=env.PUSH_ENABLED==='true'&&/^[A-Za-z0-9_-]{87}$/.test(key);return {enabled,vapidKey:enabled?key:'',defaultReceiving:true};}
@@ -46,11 +48,11 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
  headers['Access-Control-Allow-Headers']='Authorization,Content-Type';headers['Access-Control-Allow-Methods']='POST,OPTIONS';
  const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers});
  if(req.method==='OPTIONS')return new Response(null,{status:204,headers});
- if(new URL(req.url).pathname==='/health')return json({ok:true,service:'wooriban-api',apiVersion:2,configured:!!env.FIREBASE_SERVICE_ACCOUNT&&!!env.STUDENT_PIN_PEPPER,features:{history:true,push:clientPushConfig(env).enabled,examPhotos:true,examCatalog:1,studentManagement:1,studentSelfPassword:1,pinView:1,shopPointModes:1}});
+ if(new URL(req.url).pathname==='/health')return json({ok:true,service:'wooriban-api',apiVersion:2,configured:!!env.FIREBASE_SERVICE_ACCOUNT&&!!env.STUDENT_PIN_PEPPER,features:{history:true,push:clientPushConfig(env).enabled,examPhotos:true,examCatalog:1,studentManagement:1,studentSelfPassword:1,pinView:1,shopPointModes:1,classManagement:1}});
  let stage='request';
  try{
   if(req.method!=='POST')throw new HttpError(405,'POST required');
-  const route=new URL(req.url).pathname;if(!['/portal','/studentLogin','/studentLoginOptions','/pushDevice','/studentPassword','/studentPasswordSelf','/studentPin'].includes(route))throw new HttpError(404,'Not found');
+  const route=new URL(req.url).pathname;if(!['/portal','/studentLogin','/studentLoginOptions','/pushDevice','/studentPassword','/studentPasswordSelf','/studentPin','/studentPasswordReset'].includes(route))throw new HttpError(404,'Not found');
   // Bound streamed bodies too, even when Content-Length is missing or false.
   const reader=req.body?.getReader();let size=0;const chunks:Uint8Array[]=[];
   const bodyLimit=route==='/portal'?440*1024:65536;
@@ -100,6 +102,10 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
    stage='studentPassword';
    await changeStudentPassword(repository,uid,data.p,data.key,env.STUDENT_PIN_PEPPER);return json({ok:true});
   }
+  if(route==='/studentPasswordReset'){
+   stage='studentPasswordReset';
+   await resetAllStudentPasswords(repository,uid,data.p,data.key,env.STUDENT_PIN_PEPPER);return json({ok:true});
+  }
   if(route==='/studentPasswordSelf'){
    stage='studentPasswordSelf';
    validateOwnStudentPasswordInput(data.p);
@@ -148,8 +154,9 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
   const pushEnabled=clientPushConfig(env).enabled;
   stage='command';
   const options:ExecuteOptions=pushEnabled?{extraPaths:[pushControlPath(env.CLASS_ID)],plan:async({before,after,docs,now,writeCapacity})=>preparePushWrites(store,env.CLASS_ID,new Set(before.inbox.map(n=>n.id)),after,docs.get(pushControlPath(env.CLASS_ID))||null,now,writeCapacity)}:{};
-  if(action==='memberPassword'||action==='memberPasswordSelf')throw new HttpError(400,'비밀번호 변경은 전용 입력 화면을 이용하세요.');
-  if(action==='memberDelete'||action==='memberRestore')await changeStudentMembership(repository,uid,action,p,key,Date.now(),options);
+  if(action==='memberPassword'||action==='memberPasswordSelf'||action==='memberPasswordsReset'||action==='memberAccess')throw new HttpError(400,'비밀번호 변경은 전용 입력 화면을 이용하세요.');
+  if(action==='member')await changeStudentAccess(repository,uid,p,key,Date.now(),options);
+  else if(action==='memberDelete'||action==='memberRestore')await changeStudentMembership(repository,uid,action,p,key,Date.now(),options);
   else if(action==='exam')await submitExam(repository,uid,p,key,Date.now(),options);
   else await repository.execute(uid,action,p,key,Date.now(),options);
   return json({ok:true});

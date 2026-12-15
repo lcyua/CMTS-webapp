@@ -1,6 +1,8 @@
 import {boolean,calendarDate,calendarMonth,clockTime,commandInput,id,integer,settingData,strings,text} from './validation';
 import {examTimesConflict} from './exam-time';
 import {defaultExamTypes} from './exam-types';
+import {updateCleaningPlan,groupsOf,cleaningLabels,cleaningPoints,cleaningHasMember,removeCleaningMember} from './cleaning-plan';
+import {applyLeadership,isLeadershipRole} from './leadership';
 import {pointMode,shopPointDelta} from './shop-points';
 export type RecordData = Record<string, any>;
 export interface State { members:RecordData[]; notices:RecordData[]; items:RecordData[]; roles:RecordData[]; allowances:RecordData[]; lots:RecordData[]; events:RecordData[]; requests:RecordData[]; quizzes:RecordData[]; attempts:RecordData[]; exams:RecordData[]; examTypes:RecordData[]; plans:RecordData[]; inbox:RecordData[]; audits:RecordData[]; payouts:RecordData[]; settings:RecordData[] }
@@ -75,9 +77,21 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
  }else if(action==='payout'){
   requireTeacher();if(!calendarMonth(p.month))throw Error('기준 월이 필요합니다.');
   const roles=s.roles.filter(r=>r.active);
-  // Validate every target before the first grant so malformed later roles cannot partially pay out.
-  for(const role of roles){integer(role.points,1,100000,'역할 점수');strings(role.uids,'담당 학생',60,uid=>s.members.some(m=>m.id===uid&&m.role==='student'));text(role.name,'역할 이름',100);}
-  for(const role of roles)for(const uid of role.uids){const entryId=p.month+'_'+role.id+'_'+uid;if(s.payouts.some(x=>x.id===entryId)||!activeStudent(uid))continue;grant(uid,role.points,p.month+' 역할보상: '+role.name,entryId);add('payouts',{month:p.month,uid,roleId:role.id,amount:role.points,at:now},entryId);}
+  // Validate every role and zone before the first grant. Cleaning points are per assigned student.
+  for(const role of roles){integer(role.points,0,100000,'역할 점수');strings(role.uids,'담당 학생',60,uid=>s.members.some(m=>m.id===uid&&m.role==='student'));text(role.name,'역할 이름',100);}
+  const cleaningRewards:{planId:string;uid:string;zoneIndex:number;label:string;amount:number}[]=[];
+  for(const plan of s.plans.filter(plan=>plan.kind==='cleaning')){
+   id(plan.id,'청소 배치');const groups=groupsOf(plan),labels=cleaningLabels(plan),points=cleaningPoints(plan);
+   const assigned=groups.flat();strings(assigned,'청소 담당 학생',60,uid=>s.members.some(m=>m.id===uid&&m.role==='student'));
+   groups.forEach((group,index)=>{for(const uid of group)cleaningRewards.push({planId:plan.id,uid,zoneIndex:index,label:labels[index],amount:points[index]});});
+  }
+  for(const role of roles)for(const uid of role.uids){const entryId=p.month+'_'+role.id+'_'+uid;if(!role.points||s.payouts.some(x=>x.id===entryId)||!activeStudent(uid))continue;grant(uid,role.points,p.month+' 역할보상: '+role.name,entryId);add('payouts',{month:p.month,uid,roleId:role.id,amount:role.points,at:now},entryId);}
+  for(const reward of cleaningRewards){
+   const entryId=`cleaning_${p.month}_${reward.planId.length}_${reward.planId}_${reward.uid.length}_${reward.uid}`;
+   if(!reward.amount||s.payouts.some(x=>x.id===entryId)||!activeStudent(reward.uid))continue;
+   grant(reward.uid,reward.amount,p.month+' 청소보상: '+reward.label,entryId);
+   add('payouts',{kind:'cleaning',month:p.month,...reward,at:now},entryId);
+  }
  }else if(action==='quiz'){
   requireStudent();const date=kstDate(now),q=s.quizzes.find(q=>q.date===date&&q.active);if(!q)throw Error('오늘의 문제가 없습니다.');
   if(![1,2,3,4].includes(p.choice))throw Error('보기를 선택하세요.');if(s.attempts.some(a=>a.id===date+'_'+actor||a.date===date&&a.uid===actor))throw Error('오늘 이미 제출했습니다.');if(q.version!==p.version)throw Error('문제가 변경되었습니다. 다시 확인하세요.');
@@ -130,23 +144,21 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
  }else if(action==='plan'){
   const plan=s.plans.find(x=>x.id===p.id);if(!plan||(plan.kind==='seat'?(teacher||!member.delegations?.includes('seat')):(!teacher&&!member.delegations?.includes(plan.kind))))throw Error('배치 편집 권한이 없습니다.');
   if(plan.version!==p.version)throw Error('다른 사용자가 수정했습니다. 다시 불러오세요.');
-  let labels:string[]|undefined;
-  if(plan.kind==='cleaning'){
-   if(p.assignments.length<plan.assignments.length)throw Error('기존 청소구역은 삭제할 수 없습니다.');
-   if(p.assignments.length>60)throw Error('청소구역은 60개까지 설정할 수 있습니다.');
-   if(p.labels!==undefined){
-    if(!teacher)throw Error('청소구역 이름·추가는 교사만 변경할 수 있습니다.');
-    if(p.labels.length!==p.assignments.length)throw Error('청소구역 이름과 배정 칸 수를 확인하세요.');
-    labels=p.labels.map((label:string)=>label.trim().normalize('NFC'));
-   }
-   if(p.assignments.length!==plan.assignments.length&&(!teacher||!labels))throw Error('청소구역 추가는 교사가 이름과 함께 저장해야 합니다.');
-  }else if(p.labels!==undefined||p.assignments.length!==plan.assignments.length)throw Error('배치 칸 수·이름을 변경할 수 없습니다.');
-  const uids=p.assignments.filter(Boolean);if(new Set(uids).size!==uids.length||uids.some((uid:string)=>!activeStudent(uid)))throw Error('학생 중복 또는 잘못된 배정입니다.');
-  add('audits',{action:'planRevision',planId:plan.id,before:structuredClone(plan),at:now,actor});Object.assign(plan,{assignments:[...p.assignments],...(labels?{labels}:{}),version:plan.version+1,actor,updatedAt:now});
+  let next:RecordData;
+  if(plan.kind==='cleaning')next=updateCleaningPlan({plan,payload:p,teacher,members:s.members});
+  else{
+   if(p.labels!==undefined||p.points!==undefined||p.groups!==undefined||!Array.isArray(p.assignments)||p.assignments.length!==plan.assignments.length)throw Error('배치 칸 수·이름을 변경할 수 없습니다.');
+   const uids=p.assignments.filter(Boolean);if(new Set(uids).size!==uids.length||uids.some((uid:string)=>!activeStudent(uid)))throw Error('학생 중복 또는 잘못된 배정입니다.');
+   next={assignments:[...p.assignments]};
+  }
+  add('audits',{action:'planRevision',planId:plan.id,before:structuredClone(plan),at:now,actor});Object.assign(plan,next,{version:plan.version+1,actor,updatedAt:now});
  }else if(action==='save'){
   requireTeacher();if(typeof p.table!=='string'||!['notices','items','roles','allowances','quizzes','examTypes','settings'].includes(p.table))throw Error('허용되지 않은 설정입니다.');
   const table=p.table as keyof State,entryId=p.id||key,old=s[table].find(x=>x.id===entryId);
-  const data=settingData(s,table,entryId,p.data,old);
+  const deactivatingLeadership=table==='roles'&&old&&isLeadershipRole(old)&&p.data&&typeof p.data==='object'&&!Array.isArray(p.data)&&p.data.active===false&&Object.keys(p.data).every(field=>field==='active'||['name','points','uids','id','version','createdAt','updatedAt'].includes(field)&&JSON.stringify(p.data[field])===JSON.stringify(old[field]));
+  if(table==='roles'&&old&&isLeadershipRole(old)&&!deactivatingLeadership)throw Error('실장·부실장은 학생 상태 · 실장 위임에서 수정하세요.');
+  const data=deactivatingLeadership?{name:old.name,points:old.points,uids:[...old.uids],active:false}:settingData(s,table,entryId,p.data,old);
+  if(table==='roles'&&!deactivatingLeadership&&isLeadershipRole({...data,id:entryId}))throw Error('실장·부실장은 학생 상태 · 실장 위임에서 수정하세요.');
   if(old&&p.version!==old.version)throw Error('설정이 변경되었습니다.');
   if(table==='quizzes'){
    // Keep the freeze after attempts move to history; legacy past questions are immutable too.
@@ -158,18 +170,32 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
    if(data.active&&s.quizzes.some(q=>q.id!==entryId&&q.active&&q.date===data.date))throw Error('같은 날짜에는 활성 문제를 하나만 등록할 수 있습니다.');
   }
   if(old)Object.assign(old,data,{id:old.id,version:old.version+1,updatedAt:now});else add(table,{...data,createdAt:now,version:1},entryId);
- }else if(action==='member'){
+ }else if(action==='leadership'){
+  requireTeacher();s.roles=applyLeadership(s,p,now);
+ }else if(action==='memberPasswordsReset'){
+  requireTeacher();const roster=s.members.filter(m=>m.role==='student'&&m.deletedAt===undefined);
+  if(roster.length!==p.students.length||new Set(roster.map(m=>m.id)).size!==roster.length)throw Error('전체 학생정보가 변경되었습니다. 최신 목록을 다시 불러온 뒤 초기화하세요.');
+  const updates=p.students.map((entry:RecordData)=>{
+   const target=roster.find(m=>m.id===entry.uid),version=target?.profileVersion??1;
+   if(!target||typeof target.active!=='boolean'||!Number.isSafeInteger(version)||version<1||version>=2147483647||entry.version!==version||entry.previousStudentNo!==target.studentNo)throw Error('전체 학생정보가 변경되었습니다. 최신 목록을 다시 불러온 뒤 초기화하세요.');
+   return {target,entry,version};
+  });
+  for(const {target,entry,version} of updates)Object.assign(target,{profileVersion:version+1,profileUpdatedAt:now,loginRevision:entry.loginRevision});
+ }else if(action==='member'||action==='memberAccess'){
   requireTeacher();boolean(p.active,'학생 활성 상태');const delegations=strings(p.delegations??[],'편집 권한',2,value=>['seat','cleaning'].includes(value));
-  const m=s.members.find(m=>m.id===p.uid&&m.role==='student');if(!m)throw Error('학생이 없습니다.');if(m.deletedAt!==undefined)throw Error('삭제한 학생은 학생 관리에서 먼저 복원하세요.');m.active=p.active;m.delegations=[...delegations];
+  const m=s.members.find(m=>m.id===p.uid&&m.role==='student');if(!m)throw Error('학생이 없습니다.');if(m.deletedAt!==undefined)throw Error('삭제한 학생은 학생 관리에서 먼저 복원하세요.');
+  const activeChanged=m.active!==p.active;
+  if(action==='memberAccess'&&activeChanged){const version=integer(m.profileVersion??1,1,2147483646,'학생정보 버전');m.profileVersion=version+1;m.profileUpdatedAt=now;m.loginRevision=p.loginRevision;}
+  m.active=p.active;m.delegations=[...delegations];
  }else if(action==='memberDelete'||action==='memberRestore'||action==='memberPassword'||action==='memberPasswordSelf'){
   if(action==='memberPasswordSelf'){requireStudent();if(p.uid!==actor)throw Error('본인 PIN만 변경할 수 있습니다.');}else requireTeacher();const target=s.members.find(m=>m.id===p.uid&&m.role==='student');if(!target)throw Error('학생이 없습니다.');
   const version=target.profileVersion??1;
   if(!Number.isSafeInteger(version)||version<1||version>=2147483647||p.version!==version||p.previousStudentNo!==target.studentNo)throw Error('학생정보가 변경되었습니다. 최신 정보를 다시 불러오세요.');
   if(action==='memberRestore'?(target.deletedAt===undefined):(target.deletedAt!==undefined))throw Error(action==='memberRestore'?'삭제 목록의 학생만 복원할 수 있습니다.':'삭제한 학생은 먼저 복원하세요.');
   if(['memberPassword','memberPasswordSelf'].includes(action)&&!target.active)throw Error('활성 학생의 비밀번호만 변경할 수 있습니다.');
-  const plans=action==='memberDelete'?s.plans.filter(plan=>plan.assignments.includes(target.id)).map(plan=>({plan,version:integer(plan.version??1,1,2147483646,'배치 버전'),before:structuredClone(plan)})):[];
+  const plans=action==='memberDelete'?s.plans.filter(plan=>plan.kind==='cleaning'?cleaningHasMember(plan,target.id):plan.assignments.includes(target.id)).map(plan=>({plan,version:integer(plan.version??1,1,2147483646,'배치 버전'),before:structuredClone(plan)})):[];
   const roles=action==='memberDelete'?s.roles.filter(role=>role.uids.includes(target.id)).map(role=>({role,version:integer(role.version??1,1,2147483646,'역할 버전')})):[];
-  for(const {plan,version,before} of plans){add('audits',{action:'planRevision',planId:plan.id,before,actor,at:now});plan.assignments=plan.assignments.map((uid:string)=>uid===target.id?'':uid);plan.version=version+1;plan.updatedAt=now;}
+  for(const {plan,version,before} of plans){add('audits',{action:'planRevision',planId:plan.id,before,actor,at:now});if(plan.kind==='cleaning')Object.assign(plan,removeCleaningMember(plan,target.id));else plan.assignments=plan.assignments.map((uid:string)=>uid===target.id?'':uid);plan.version=version+1;plan.updatedAt=now;}
   for(const {role,version} of roles){role.uids=role.uids.filter((uid:string)=>uid!==target.id);role.version=version+1;role.updatedAt=now;}
   target.profileVersion=version+1;target.profileUpdatedAt=now;target.loginRevision=p.loginRevision;
   if(action==='memberDelete'){target.active=false;target.deletedAt=now;target.delegations=[];}

@@ -78,7 +78,7 @@ test('60-student payout push work fits the remaining atomic commit budget withou
  const state=seed(),students=Array.from({length:60},(_,i)=>({id:'student-'+i,studentNo:String(11100+i),name:'Mock student '+i,role:'student',active:true}));
  state.members=[{id:'teacher',name:'Mock teacher',role:'teacher',active:true},...students];
  state.roles=[{id:'full-class-role',name:'Mock role',points:1,uids:students.map(s=>s.id),active:true,version:1}];
- state.inbox=[];state.lots=[];state.events=[];state.audits=[];state.payouts=[];
+ state.plans=[];state.inbox=[];state.lots=[];state.events=[];state.audits=[];state.payouts=[];
  command(state,'teacher','payout',{month:'2027-01'},'full-class-payout',now);
  assert.equal(state.inbox.length,60);
  const tight=await preparePushWrites(m.store,classId,new Set(),state,null,now,17);

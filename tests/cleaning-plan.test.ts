@@ -29,16 +29,18 @@ test('legacy cleaning assignment update preserves missing labels and existing pl
  assert.deepEqual(plan.assignments,['student2','student1','','']);
 });
 
-test('delegated student can reassign existing named zones but cannot rename or add zones',()=>{
+test('delegated student can reassign and append named zones but cannot rename existing zones',()=>{
  const {state,plan}=fixture();plan.labels=['앞','뒤','복도','창문'];
  command(state,'student2','plan',{id:plan.id,version:1,assignments:['student2','student1','','']},'reassign');
  assert.deepEqual(plan.labels,['앞','뒤','복도','창문']);
  const before=structuredClone(state);
- for(const [key,extra] of Object.entries({rename:{assignments:[...plan.assignments],labels:['새 이름','뒤','복도','창문']},add:{assignments:[...plan.assignments,'']}})){
-  assert.throws(()=>command(state,'student2','plan',{id:plan.id,version:2,...extra},key),/교사/);
-  assert.deepEqual(state,before);
- }
- assert.throws(()=>command(state,'student1','plan',{id:plan.id,version:2,assignments:[...plan.assignments]},'ordinary'),/권한/);
+ assert.throws(()=>command(state,'student2','plan',{id:plan.id,version:2,assignments:[...plan.assignments],labels:['새 이름','뒤','복도','창문']},'rename'),/교사/);
+ assert.deepEqual(state,before);
+ assert.throws(()=>command(state,'student2','plan',{id:plan.id,version:2,assignments:[...plan.assignments,'']},'unnamed-add'),/이름/);
+ assert.deepEqual(state,before);
+ command(state,'student2','plan',{id:plan.id,version:2,assignments:[...plan.assignments,''],labels:['앞','뒤','복도','창문','새 구역']},'delegated-add');
+ assert.deepEqual(plan.labels,['앞','뒤','복도','창문','새 구역']);
+ assert.throws(()=>command(state,'student1','plan',{id:plan.id,version:plan.version,assignments:[...plan.assignments]},'ordinary'),/권한/);
 });
 
 test('cleaning zones cannot be deleted or added without a matching name for every assignment',()=>{

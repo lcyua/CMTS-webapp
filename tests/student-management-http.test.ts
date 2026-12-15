@@ -90,6 +90,8 @@ test('student management HTTP keeps credential changes private, revokes old sess
   const malformed=await request('studentPassword','teacher',{p:{...resetPayload,newPin:'12345'},key:'invalid-reset'});assert.equal(malformed.status,400);assert.doesNotMatch(JSON.stringify(await malformed.json()),/12345|newPin/);
   assert.equal((await portal('teacher','memberPassword',{uid:'student1',version:1,previousStudentNo:'01101',loginRevision:'a'.repeat(64)},undefined,'direct-internal')).status,400);
   assert.equal((await portal('teacher','memberDelete',{uid:'student1',version:1,previousStudentNo:'01101',loginRevision:'a'.repeat(64)},undefined,'forged-membership')).status,400);
+  assert.equal((await portal('teacher','memberAccess',{uid:'student2',active:false,delegations:[],loginRevision:'a'.repeat(64)},undefined,'direct-internal-access')).status,400);
+  assert.equal((await portal('teacher','member',{uid:'student2',active:false,delegations:[],loginRevision:'a'.repeat(64)},undefined,'forged-member-access')).status,400);
   assert.equal(commits,before);assert.equal(pinReads(),privateReads);
 
   // PIN reveal is explicit and teacher-only, including for students without a saved vault yet.
@@ -212,11 +214,72 @@ test('student management HTTP keeps credential changes private, revokes old sess
   assert.equal((await portal('teacher','memberRestore',snapshot('student3'),undefined,'restore-own-pin-student')).status,200);
   assert.deepEqual(await(await reveal('teacher','student3')).json(),{available:true,pin:'9072'});
 
+  // A complete explicit teacher reset includes inactive current students while
+  // excluding archived students and the teacher's account. All requests remain synthetic.
+  const inactive=main().members.find((member:any)=>member.id==='student2');
+  assert.equal((await portal('teacher','member',{uid:'student2',active:false,delegations:inactive.delegations||[]},undefined,'inactive-before-all-reset')).status,200);
+  assert.equal((await portal('teacher','memberDelete',snapshot('student4'),undefined,'archive-before-all-reset')).status,200);
+  const resetRoster={students:main().members.filter((member:any)=>member.role==='student'&&member.deletedAt===undefined).map((member:any)=>snapshot(member.id))};
+  assert.equal(resetRoster.students.length,3);
+  const currentStudentRevision=main().members.find((member:any)=>member.id==='student3').loginRevision;
+  before=commits;
+  const beforeResetPrivateReads=reads.filter(path=>/\/(?:pinAccounts|studentPinVault)\//.test(path)).length;
+  assert.equal((await request('studentPasswordReset',null,{p:resetRoster,key:'anonymous-all-reset'})).status,401);
+  assert.equal((await request('studentPasswordReset','student3',{p:resetRoster,key:'student-all-reset'},currentStudentRevision)).status,400);
+  assert.equal((await request('studentPasswordReset','teacher',{p:{...resetRoster,newPin:'1111'},key:'forged-all-reset'})).status,400);
+  assert.equal((await request('studentPasswordReset','teacher',{p:{students:resetRoster.students.slice(0,1)},key:'partial-all-reset'})).status,400);
+  assert.equal((await portal('teacher','memberPasswordsReset',{students:resetRoster.students.map((target:any)=>({...target,loginRevision:'a'.repeat(64)}))},undefined,'direct-all-reset')).status,400);
+  assert.equal(commits,before,'Rejected reset routes do not commit any subset');
+  assert.equal(reads.filter(path=>/\/(?:pinAccounts|studentPinVault)\//.test(path)).length,beforeResetPrivateReads,'Unauthorized and invalid reset calls never read private accounts/vaults');
+
+  const teacherBeforeAll=structuredClone(main().members.find((member:any)=>member.id==='teacher'));
+  const deletedBeforeAll=structuredClone(main().members.find((member:any)=>member.id==='student4'));
+  const deletedCredentialBeforeAll=structuredClone(get(pinPaths.get('student4')!));
+  const oldAllAccounts=new Map(resetRoster.students.map((target:any)=>[target.uid,structuredClone(get(pinPaths.get(target.uid)!))]));
+  const allReset=await request('studentPasswordReset','teacher',{p:resetRoster,key:'teacher-all-reset'});
+  assert.equal(allReset.status,200,JSON.stringify(await allReset.clone().json()));assert.deepEqual(await allReset.json(),{ok:true});assert.equal(allReset.headers.get('Cache-Control'),'no-store');
+  assert.equal(commits,before+1,'All credential verifiers, encrypted vaults, revisions and device purges share one commit');
+  assert.equal((await request('studentPasswordReset','teacher',{p:{students:[...resetRoster.students].reverse()},key:'teacher-all-reset'})).status,200);assert.equal(commits,before+1,'Exact reset retry reuses the receipt');
+  for(const target of resetRoster.students){
+   const account=get(pinPaths.get(target.uid)!),old=oldAllAccounts.get(target.uid) as any,member=main().members.find((row:any)=>row.id===target.uid);
+   assert.equal(account.scheme,'pin-hmac-v2');assert.equal(account.uid,target.uid);assert.equal(account.authEmail,old.authEmail);assert.equal(account.version,old.version+1);assert.notEqual(account.loginRevision,old.loginRevision);
+   assert.equal(member.profileVersion,target.version+1);assert.equal(member.loginRevision,account.loginRevision);assert.equal(account.active,member.active);
+  }
+  assert.deepEqual(main().members.find((member:any)=>member.id==='teacher'),teacherBeforeAll);assert.deepEqual(main().members.find((member:any)=>member.id==='student4'),deletedBeforeAll);assert.deepEqual(get(pinPaths.get('student4')!),deletedCredentialBeforeAll);
+  assert.equal(get(pinPaths.get('student2')!).active,false,'Inactive current student receives a reset verifier without reactivation');
+  assert.equal((await portal('student3','readState',{},currentStudentRevision)).status,401);
+  for(const [uid,number,oldPin] of [['student1','01101','8652'],['student3','01103','9072']]){
+   assert.equal((await login(number,oldPin)).status,401);
+   const zeroLogin=await login(number,'0000');assert.equal(zeroLogin.status,200,JSON.stringify(await zeroLogin.clone().json()));
+   const zeroCustom=decodeJwt((await zeroLogin.json() as any).token),zeroRevision=(zeroCustom.claims as any).loginRevision;
+   assert.equal(zeroCustom.uid,uid);assert.equal(zeroRevision,get(pinPaths.get(uid)!).loginRevision);assert.equal((await portal(uid,'readState',{},zeroRevision)).status,200);
+  }
+  assert.equal((await login('01102','0000')).status,401,'Reset does not grant login to an inactive student');
+  // Reactivation synchronizes the private mapping with membership without changing
+  // the newly reset PIN or escrow. A prior session cannot regain access after either toggle.
+  const inactiveResetAccount=structuredClone(get(pinPaths.get('student2')!)),inactiveResetRevision=inactiveResetAccount.loginRevision;
+  const inactiveVaultPath=`classes/${classId}/studentPinVault/${await digest('student2')}`,inactiveResetVault=structuredClone(get(inactiveVaultPath));
+  authUsers.get('student2')!.validSince='0';
+  before=commits;
+  const activate=await portal('teacher','member',{uid:'student2',active:true,delegations:[]},undefined,'activate-after-all-reset');
+  assert.equal(activate.status,200,JSON.stringify(await activate.clone().json()));assert.equal(commits,before+1,'Membership, credential activation and session rotation share one commit');
+  const activatedAccount=get(pinPaths.get('student2')!),activatedMember=main().members.find((member:any)=>member.id==='student2');
+  assert.equal(activatedMember.active,true);assert.equal(activatedAccount.active,true);assert.equal(activatedAccount.version,inactiveResetAccount.version+1);assert.equal(activatedAccount.loginRevision,activatedMember.loginRevision);assert.notEqual(activatedAccount.loginRevision,inactiveResetRevision);
+  assert.equal(activatedAccount.verifier,inactiveResetAccount.verifier);assert.equal(activatedAccount.salt,inactiveResetAccount.salt);assert.deepEqual(get(inactiveVaultPath),inactiveResetVault,'Activation leaves the current encrypted PIN untouched');
+  assert.equal((await portal('student2','readState',{},inactiveResetRevision)).status,401,'The reset-era inactive session cannot revive after reactivation');
+  const reactivatedLogin=await login('01102','0000');assert.equal(reactivatedLogin.status,200,JSON.stringify(await reactivatedLogin.clone().json()));const reactivatedCustom=decodeJwt((await reactivatedLogin.json() as any).token),reactivatedRevision=(reactivatedCustom.claims as any).loginRevision;
+  assert.equal(reactivatedCustom.uid,'student2');assert.equal(reactivatedRevision,activatedMember.loginRevision);assert.equal((await portal('student2','readState',{},reactivatedRevision)).status,200,'Reactivated student can use their reset PIN with a new session');
+  assert.deepEqual(await(await reveal('teacher','student2')).json(),{available:true,pin:'0000'});
+
+  assert.equal((await login('01104','0000')).status,401,'Deleted student is excluded and remains unable to log in');
+  assert.equal((await portal('teacher','readState')).status,200);
+  assert.deepEqual(await(await reveal('teacher','student1')).json(),{available:true,pin:'0000'});
+
   // Only dedicated successful reveal responses carry PIN text. Database
   // credentials, escrow, audits, receipts, and request-limit docs never do.
   for(const [name,document] of docs){
    const serialized=JSON.stringify(decode({mapValue:{fields:document.fields}}));
-   assert.doesNotMatch(serialized,/"(?:0246|0258|6813|9072|8640)"|"currentPin"|"newPin"|synthetic-only-pepper/,'No plaintext PIN or server secret in database: '+name);
+   assert.doesNotMatch(serialized,/"(?:0000|0246|0258|6813|9072|8640)"|"currentPin"|"newPin"|synthetic-only-pepper/,'No plaintext PIN or server secret in database: '+name);
   }
  }finally{globalThis.fetch=original;}
 });

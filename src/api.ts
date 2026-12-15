@@ -6,6 +6,7 @@ import {State,command,visible} from './domain';import {seed} from './seed';
 import {createPushClient} from './push';
 import type {HistoryPage,HistoryTable} from './history';
 import {validateStudentPasswordInput,validateOwnStudentPasswordInput} from './student-password';
+import {canonicalStudentPasswordResetInput,RESET_STUDENT_PIN} from './student-password-reset';
 import {clearRejectedSession} from './session-expiry';
 import {validateExamPhoto,type PhotoUpload,type ExamAttachment} from './exam-photo';
 const env={env:import.meta.env};export const live=!!env.env.VITE_FIREBASE_PROJECT_ID;
@@ -38,7 +39,7 @@ async function invoke<T=any>(name:string,data:object,expected?:{user:User;token:
   let response:Response;
   try{response=await fetch(`${base.replace(/\/$/,'')}/${name}`,{method:'POST',headers,body:JSON.stringify(data),signal:controller.signal});}catch{throw Error('서버에 연결하지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.');}
   const result=await response.json().catch(()=>null);
-  if(response.status===401&&['portal','pushDevice','studentPassword','studentPasswordSelf','studentPin'].includes(name)){
+  if(response.status===401&&['portal','pushDevice','studentPassword','studentPasswordSelf','studentPin','studentPasswordReset'].includes(name)){
    await clearRejectedSession(requestingUser,requestingToken,{currentUser:()=>auth?.currentUser||null,currentToken:user=>user.getIdToken(),pause:()=>push.pause(),signOut:()=>auth?signOut(auth):Promise.resolve()});
    if(!auth?.currentUser)currentUid='';
   }
@@ -68,7 +69,7 @@ export async function send(action:string,p:Record<string,any>,key=crypto.randomU
  if(fn)await invoke('portal',{classId,action,p,key});
  else{
   const source=demo,actor=currentUid,next=structuredClone(source);let payload=p,attachment:ExamAttachment|undefined;
-  if(action==='memberPassword'||action==='memberPasswordSelf')throw Error('비밀번호 변경은 전용 입력 화면을 이용하세요.');
+  if(action==='memberPassword'||action==='memberPasswordSelf'||action==='memberPasswordsReset'||action==='memberAccess')throw Error('비밀번호 변경은 전용 입력 화면을 이용하세요.');
   if(action==='memberDelete'||action==='memberRestore'){
    if(Object.hasOwn(p,'loginRevision'))throw Error('학생 상태 변경 입력을 확인하세요.');
    payload={...p,loginRevision:await demoDigest([actor,action,key,p])};
@@ -107,6 +108,20 @@ export async function changeStudentPassword(p:unknown,key:string=crypto.randomUU
   if(currentUid!==actor||demo!==source)throw Error('로그인 상태나 학생정보가 바뀌었습니다. 다시 시도해 주세요.');
   command(next,actor,'memberPassword',{uid:p.uid,version:p.version,previousStudentNo:p.previousStudentNo,loginRevision},key);
   demoPinVerifiers.set(p.uid,verifier);demoPinVault.set(p.uid,sealed);demo=next;
+ }
+ return refresh();
+}
+
+/** Explicit teacher button only; nothing calls this during login, refresh or deployment. */
+export async function resetAllStudentPasswords(raw:unknown,key:string=crypto.randomUUID()):Promise<State>{
+ const input=canonicalStudentPasswordResetInput(raw);if(!navigator.onLine)throw Error('오프라인에서는 초기화할 수 없습니다.');
+ if(fn)await invoke('studentPasswordReset',{classId,p:input,key});
+ else{
+  const actor=currentUid,source=demo,next=structuredClone(source);
+  const prepared=await Promise.all(input.students.map(async target=>({...target,loginRevision:await demoDigest(['password-reset-all',actor,key,target.uid]),verifier:await demoDigest(['pin',target.uid,RESET_STUDENT_PIN]),sealed:await sealDemoPin(target.uid,RESET_STUDENT_PIN)})));
+  if(currentUid!==actor||demo!==source)throw Error('로그인 상태나 학생정보가 바뀌었습니다. 다시 시도해 주세요.');
+  command(next,actor,'memberPasswordsReset',{students:prepared.map(({uid,version,previousStudentNo,loginRevision})=>({uid,version,previousStudentNo,loginRevision}))},key);
+  for(const entry of prepared){demoPinVerifiers.set(entry.uid,entry.verifier);demoPinVault.set(entry.uid,entry.sealed);}demo=next;
  }
  return refresh();
 }
