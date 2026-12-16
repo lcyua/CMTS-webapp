@@ -2,6 +2,7 @@ import type {RecordData, State} from './domain';
 import {validateExamPeriods} from './exam-periods';
 import {validateExamAttachment} from './exam-photo';
 import {pointMode,shopPointDelta} from './shop-points';
+import {validateQuizBatchCommand} from './quiz-batch';
 import {validateLeadershipInput} from './leadership';
 
 export function record(value:unknown,label='입력'):asserts value is RecordData {
@@ -31,7 +32,7 @@ export function strings(value:unknown,label:string,max:number,allowed?:(value:st
 }
 
 const commandFields:Record<string,readonly string[]>={
- shop:['itemId','date'],requestStatus:['id','status','version','reason'],points:['uid','amount','reason'],payout:['month'],quiz:['choice','version'],
+ shop:['itemId','date'],requestStatus:['id','status','version','reason'],points:['uid','amount','reason'],payout:['month'],quiz:['choice','version'],quizBatch:['rows'],
  examCatalog:[],exam:['id','version','typeId','date','start','end','periodStart','periodEnd','attachment'],examStatus:['id','status','version','reason'],plan:['id','version','assignments','groups','labels','points'],
  leadership:['president','vicePresident'],memberPasswordsReset:['students'],save:['table','id','version','data'],member:['uid','active','delegations'],memberAccess:['uid','active','delegations','loginRevision'],memberProfile:['uid','name','studentNo','previousStudentNo','version'],memberNames:['changes'],memberDelete:['uid','version','previousStudentNo','loginRevision'],memberRestore:['uid','version','previousStudentNo','loginRevision'],memberPassword:['uid','version','previousStudentNo','loginRevision'],memberPasswordSelf:['uid','version','previousStudentNo','loginRevision'],preferences:['enabled'],notify:['uids','body'],read:['id']
 };
@@ -46,6 +47,7 @@ export function commandInput(action:unknown,p:unknown,key:unknown):asserts p is 
  for(const field of ['id','uid','itemId','typeId'])if(p[field]!==undefined&&p[field]!=='')id(p[field]);
  if(p.version!==undefined)integer(p.version,1,2147483647,'버전');
  if(p.reason!==undefined)text(p.reason,'처리 사유',2000,false);
+ if(action==='quizBatch')validateQuizBatchCommand(p as unknown,'2020-01-01');
  if(action==='exam'){
   validateExamPeriods(p.periodStart,p.periodEnd);
   if(p.attachment!==undefined)validateExamAttachment(p.attachment);

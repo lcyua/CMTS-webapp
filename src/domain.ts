@@ -1,5 +1,6 @@
 import {boolean,calendarDate,calendarMonth,clockTime,commandInput,id,integer,settingData,strings,text} from './validation';
 import {examTimesConflict} from './exam-time';
+import {applyQuizBatch} from './quiz-batch';
 import {defaultExamTypes} from './exam-types';
 import {updateCleaningPlan,groupsOf,cleaningLabels,cleaningPoints,cleaningHasMember,removeCleaningMember} from './cleaning-plan';
 import {applyLeadership,isLeadershipRole} from './leadership';
@@ -92,6 +93,8 @@ export function command(s:State,actor:string,action:string,p:RecordData,key:stri
    grant(reward.uid,reward.amount,p.month+' 청소보상: '+reward.label,entryId);
    add('payouts',{kind:'cleaning',month:p.month,...reward,at:now},entryId);
   }
+ }else if(action==='quizBatch'){
+  requireTeacher();s.quizzes.push(...applyQuizBatch(s,p,now));
  }else if(action==='quiz'){
   requireStudent();const date=kstDate(now),q=s.quizzes.find(q=>q.date===date&&q.active);if(!q)throw Error('오늘의 문제가 없습니다.');
   if(![1,2,3,4].includes(p.choice))throw Error('보기를 선택하세요.');if(s.attempts.some(a=>a.id===date+'_'+actor||a.date===date&&a.uid===actor))throw Error('오늘 이미 제출했습니다.');if(q.version!==p.version)throw Error('문제가 변경되었습니다. 다시 확인하세요.');

@@ -7,11 +7,12 @@ import {ShopPointFields} from './ShopPointFields';
 import {pointMode,formatShopPoints} from './shop-points';
 import {QuizBankImport} from './QuizBankImport';
 import type {QuizBankDraft} from './quiz-bank';
+import type {QuizBatchInput} from './quiz-batch';
 import './settings-editor.css';
 
 const titles={notices:'공지',items:'상점 품목',roles:'학급 역할',allowances:'수당',quizzes:'일일 문제',examTypes:'시험 종목',settings:'운영 안내'};
 type Table=keyof typeof titles;
-type Props={s:State;busy:boolean;save:(payload:RecordData)=>Promise<boolean>;initialTable?:Table};
+type Props={s:State;busy:boolean;save:(payload:RecordData)=>Promise<boolean>;saveBatch?:(payload:QuizBatchInput,key:string)=>Promise<boolean>;initialTable?:Table};
 type Editor={table:Table;id:string;snapshot:RecordData|null;draft:RecordData};
 type DefinitionTable='notices'|'quizzes';
 type DefinitionPage={records:RecordData[];cursor:string|null;loaded:boolean;loading:boolean;error:string};
@@ -40,7 +41,7 @@ function rowTitle(table:Table,row:RecordData):string{
 }
 
 /** Teacher forms hold the version opened by the editor until explicit reload or a successful save. */
-export function SettingsEditor({s,busy,save,initialTable='notices'}:Props){
+export function SettingsEditor({s,busy,save,saveBatch,initialTable='notices'}:Props){
  const [pages,setPages]=useState<Record<DefinitionTable,DefinitionPage>>(()=>({notices:emptyPage(),quizzes:emptyPage()}));
  const effectiveState={...s,notices:mergeDefinitionRows(s.notices,pages.notices.records),quizzes:mergeDefinitionRows(s.quizzes,pages.quizzes.records)};
  const [editor,setEditor]=useState<Editor>(()=>open(s,initialTable));
@@ -64,6 +65,19 @@ export function SettingsEditor({s,busy,save,initialTable='notices'}:Props){
   if(disabled)return false;
   if(dirty&&!window.confirm('작성 중인 변경사항을 취소하고 선택한 문제를 새 초안으로 불러올까요?'))return false;
   setEditor({table:'quizzes',id:'',snapshot:null,draft:{...draft,options:[...draft.options]}});setDirty(true);setError('');setMessage('문제은행에서 새 초안을 불러왔습니다. 아직 저장되지 않았습니다.');return true;
+ }
+ async function approveQuizBatch(payload:QuizBatchInput,key:string){
+  if(disabled||!saveBatch)return false;
+  if(dirty&&!window.confirm('아래 편집폼에 저장하지 않은 내용이 있습니다. 일괄 승인이 성공하면 해당 편집 내용을 비우고 새 편집폼을 열까요?'))return false;
+  setError('');setMessage('');setSubmitting(true);
+  try{
+   if(await saveBatch(payload,key)){
+    setPages(previous=>({...previous,quizzes:emptyPage()}));
+    setEditor(open(s,'quizzes'));setDirty(false);setMessage(`${payload.rows.length}문제를 승인·저장했습니다. 이전 항목 불러오기로 전체 등록 내역을 확인할 수 있습니다.`);return true;
+   }
+   return false;
+  }catch(cause){setError(cause instanceof Error?cause.message:'문제를 일괄 저장하지 못했습니다.');return false;}
+  finally{setSubmitting(false);}
  }
  async function loadEarlier(target:DefinitionTable,restart=false){
   const page=pages[target];if(page.loading||!restart&&page.loaded&&!page.cursor)return;
@@ -117,7 +131,7 @@ export function SettingsEditor({s,busy,save,initialTable='notices'}:Props){
   </div>}
   {stale&&<div className="error" role="alert"><p>이 항목이 다른 곳에서 변경되었습니다. 최신 내용을 불러온 뒤 수정해 주세요.</p><button type="button" className="secondary" disabled={disabled} onClick={reload}>최신 내용 불러오기</button></div>}
   {frozen&&<p className="info">제출이 시작됐거나 지난 날짜의 문제입니다. 내용과 정답은 보존하며 사용 여부만 변경할 수 있습니다. 다른 날짜의 문제는 새 항목으로 작성해 주세요.</p>}
-  {table==='quizzes'&&<QuizBankImport disabled={disabled} onApply={importQuiz}/>}
+  {table==='quizzes'&&<QuizBankImport disabled={disabled} onApply={importQuiz} onApprove={saveBatch?approveQuizBatch:undefined}/>}
   <form aria-label={`${titles[table]} 편집`} onSubmit={event=>void submit(event)}>
    <fieldset disabled={disabled}>
     <legend>{table==='settings'?settingTitles[entryId]:snapshot?`${titles[table]} 수정`:`새 ${titles[table]}`}</legend>

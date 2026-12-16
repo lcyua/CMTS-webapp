@@ -85,6 +85,16 @@ export class StateRepository {
   else if(action==='points')await lots(String(p.uid));
   else if(action==='requestStatus'){const found=state.requests.find(x=>x.id===p.id)||((await findStoredRecord(this.store,this.classId,'requests',String(p.id)))?.record);if(found){if(state.members.find(m=>m.id===uid)?.role!=='teacher'&&found.uid!==uid)throw Error('본인 신청만 취소할 수 있습니다.');await lots(String(found.uid));await add('requests',{field:'record.id',value:p.id,limit:2});}}
   else if(action==='payout')await add('payouts',{field:'record.month',value:p.month});
+  else if(action==='quizBatch'){
+   // Firestore IN accepts at most 30 values. Bound a 200-row import to 14 lookups,
+   // rather than querying once per question or reading unrelated answer history.
+   const dates=[...new Set(p.rows.map((row:RecordData)=>String(row.date)))];
+   for(let offset=0;offset<dates.length;offset+=30){
+    const chunk=dates.slice(offset,offset+30);
+    await add('quizzes',{field:'record.date',op:'IN',value:chunk});
+    await add('attempts',{field:'record.date',op:'IN',value:chunk});
+   }
+  }
   else if(action==='quiz'){const date=new Date(now+9*3600000).toISOString().slice(0,10);await add('quizzes',{field:'publishedDate',value:date});await add('attempts',{field:'record.date',value:date},uid);}
   else if(action==='exam'){await add('exams',{field:'record.date',op:'GREATER_THAN_OR_EQUAL',value:new Date(now+9*3600000).toISOString().slice(0,10)},uid);await add('exams',{field:'record.status',value:'pending'},uid);if(p.id)await add('exams',{field:'record.id',value:p.id,limit:2},uid);}
   else if(action==='examStatus')await add('exams',{field:'record.id',value:p.id,limit:2},state.members.find(m=>m.id===uid)?.role==='teacher'?undefined:uid);
@@ -101,7 +111,7 @@ export class StateRepository {
   commandInput(action,p,key);const input=JSON.stringify({action,p}),receiptPath=await this.receiptPath(uid,key);
   if(action==='memberProfile')options=await studentProfileOptions(this.store,this.classId,p,options);
   for(let attempt=0;attempt<8;attempt++){
-   const stateDoc=await this.store.get(this.statePath);if(!stateDoc)throw Error('학급이 설정되지 않았습니다.');const source=this.store.value(stateDoc) as StoredState;const me=this.authorizeMember(source,uid);if(['points','payout','save','member','memberAccess','memberProfile','memberNames','memberDelete','memberRestore','memberPassword','memberPasswordsReset','leadership','examCatalog','notify'].includes(action)&&me.role!=='teacher')throw Error('교사 권한이 필요합니다.');if(['shop','quiz','exam','memberPasswordSelf'].includes(action)&&me.role!=='student')throw Error('학생 계정으로 이용하세요.');if(['requestStatus','examStatus'].includes(action)&&p.status!=='cancelled'&&me.role!=='teacher')throw Error('교사 권한이 필요합니다.');const meta:Metadata=structuredClone(source._storage||initialMeta());if(meta.version!==1)throw Error('지원하지 않는 저장소 버전입니다.');const generation=meta.generation;
+   const stateDoc=await this.store.get(this.statePath);if(!stateDoc)throw Error('학급이 설정되지 않았습니다.');const source=this.store.value(stateDoc) as StoredState;const me=this.authorizeMember(source,uid);if(['points','payout','save','quizBatch','member','memberAccess','memberProfile','memberNames','memberDelete','memberRestore','memberPassword','memberPasswordsReset','leadership','examCatalog','notify'].includes(action)&&me.role!=='teacher')throw Error('교사 권한이 필요합니다.');if(['shop','quiz','exam','memberPasswordSelf'].includes(action)&&me.role!=='student')throw Error('학생 계정으로 이용하세요.');if(['requestStatus','examStatus'].includes(action)&&p.status!=='cancelled'&&me.role!=='teacher')throw Error('교사 권한이 필요합니다.');const meta:Metadata=structuredClone(source._storage||initialMeta());if(meta.version!==1)throw Error('지원하지 않는 저장소 버전입니다.');const generation=meta.generation;
    const receiptDoc=await this.store.get(receiptPath),receipt=this.store.value(receiptDoc);if(receipt){if(receipt.actor!==uid||receipt.key!==key||receipt.input!==input)throw Error('동일 요청 키의 입력이 다릅니다.');return {duplicate:true,migrated:0,legacyRemaining:legacyCount(source)};}
    const previousGate=meta.gates?.[uid];const gate=!previousGate||now>=previousGate.start+60000?{start:now,count:0}:{...previousGate};if(gate.count>=30)throw new CommandRateLimitError();gate.count++;(meta.gates??={})[uid]=gate;
    const state=structuredClone(source);const loaded=await this.hydrate(state,uid,action,p,now);const before=structuredClone(state);command(state,uid,action,p,key,now);

@@ -289,7 +289,29 @@ try{
  await assert.rejects(resetAllStudentPasswords(resetRepository,'teacher',failureInput,'native-reset-missing-account',resetPepper,now+2));assert.deepEqual(resetStore.value(await resetStore.get(await resetPinPath('00001'))),resetBeforeFailure);
  check('native atomic all-student reset, inactive reactivation, deleted boundaries, concurrent replay, vaults and old-session rejection');
 
- console.log(JSON.stringify({ok:true,project,host,checks:13,syntheticDocuments:[...stores].reduce((count,item)=>count+item.paths.size,0),productionAccess:false}));
+ const quizBatchClass='worker-rest-quiz-batch-'+suffix,quizBatchStore=new EmulatorStore(quizBatchClass),quizBatchRepository=new StateRepository(quizBatchStore,quizBatchClass),quizBatchState=fixture();
+ const quizBatchToday=kstDate(now),quizBatchDates=Array.from({length:200},(_,index)=>new Date(Date.parse(quizBatchToday+'T00:00:00Z')+index*86400000).toISOString().slice(0,10));
+ const quizBatchRows=await Promise.all(quizBatchDates.map(async(date,index)=>({id:await digest('synthetic-native-quiz-'+suffix+'-'+index),date,question:`Synthetic bulk question ${index+1}`,options:['Synthetic option one','Synthetic option two','Synthetic option three','Synthetic option four'],answer:2,explanation:'Synthetic bulk explanation'})));
+ quizBatchState.quizzes=[{...quizBatchRows[0],id:'synthetic-preserved-inactive',active:false,version:1,createdAt:now-1}];
+ const quizBatchQueries:any[]=[],quizBatchCommitSizes:number[]=[];const nativeQuizRequest=quizBatchStore.request.bind(quizBatchStore);
+ quizBatchStore.request=async(url,init={})=>{const result=await nativeQuizRequest(url,init);if(url.endsWith(':runQuery'))quizBatchQueries.push(JSON.parse(String(init.body)).structuredQuery);if(url.endsWith(':commit'))quizBatchCommitSizes.push(JSON.parse(String(init.body)).writes.length);return result;};
+ await quizBatchStore.put([{path:quizBatchRepository.statePath,value:quizBatchState,previous:null}]);
+ const quizBatchApprovals=await Promise.all([0,1].map(()=>quizBatchRepository.execute('teacher','quizBatch',{rows:quizBatchRows},'native-quiz-batch-200',now)));
+ assert.equal(quizBatchApprovals.filter(result=>!result.duplicate).length,1);assert.equal(quizBatchCommitSizes.length,2,'The initial fixture plus one successful atomic batch commit.');assert.ok(quizBatchCommitSizes[1]<=500);
+ // A concurrent retry may repeat hydration, but each attempt uses bounded date chunks.
+ assert.ok(quizBatchQueries.every(query=>query.where.fieldFilter.op==='IN'&&query.where.fieldFilter.value.arrayValue.values.length<=30));assert.ok(quizBatchQueries.length<=28);
+ const afterQuizBatch=quizBatchStore.value(await quizBatchStore.get(quizBatchRepository.statePath));assert.equal(afterQuizBatch.quizzes.length,0);assert.equal(afterQuizBatch._storage.counts.quizzes,201);
+ const publishedBatch=(await quizBatchRepository.readState('student1')).quizzes;assert.equal(publishedBatch.length,1);assert.equal(publishedBatch[0].date,quizBatchToday);assert.equal(publishedBatch[0].answer,undefined);assert.equal(publishedBatch[0].explanation,undefined);
+ await assert.rejects(quizBatchRepository.listHistory('student1','quizzes'),/권한/);
+ let quizBatchCursor:string|null=null;const quizBatchHistory:any[]=[];do{const page=await quizBatchRepository.listHistory('teacher','quizzes',quizBatchCursor,50);quizBatchHistory.push(...page.records);quizBatchCursor=page.nextCursor;}while(quizBatchCursor);
+ assert.equal(quizBatchHistory.length,201);assert.equal(quizBatchHistory.filter(row=>row.active).length,200);assert.equal(new Set(quizBatchHistory.map(row=>row.id)).size,201);assert.equal(quizBatchHistory.find(row=>row.id==='synthetic-preserved-inactive')?.active,false);
+ const quizBatchWriteCount=quizBatchCommitSizes.length;
+ const conflictingBatch={rows:[{...quizBatchRows[0],id:await digest('synthetic-native-conflicting-'+suffix)}]};await assert.rejects(quizBatchRepository.execute('teacher','quizBatch',conflictingBatch,'native-quiz-batch-conflicting',now+1),/날짜|문제|중복/);assert.equal(quizBatchCommitSizes.length,quizBatchWriteCount);
+ await assert.rejects(quizBatchRepository.execute('student1','quizBatch',{rows:[quizBatchRows[0]]},'native-quiz-batch-student-denied',now+2),/교사/);assert.equal(quizBatchCommitSizes.length,quizBatchWriteCount);
+ const savedQuizAudit=(await quizBatchRepository.listHistory('teacher','audits')).records.filter(row=>row.action==='quizBatch');assert.equal(savedQuizAudit.length,1);
+ check('native atomic 200-question approval, bounded IN lookups, concurrent replay, preserved drafts and student answer privacy');
+
+ console.log(JSON.stringify({ok:true,project,host,checks:14,syntheticDocuments:[...stores].reduce((count,item)=>count+item.paths.size,0),productionAccess:false}));
 }catch(error){mainErrors.push(error);throw error;
 }finally{
  const cleanupErrors:unknown[]=[];

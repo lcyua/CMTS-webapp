@@ -12,6 +12,7 @@ import {changeStudentMembership} from './student-membership';
 import {changeStudentPassword,changeOwnStudentPassword,studentCredential,verifyStudentPinV2,STUDENT_PIN_V2} from './student-password';
 import {captureVerifiedStudentPin,revealStudentPin,StudentPinViewRateLimitError} from './student-pin-vault';
 import {validateOwnStudentPasswordInput} from '../src/student-password';
+import {submitQuizBatch} from './quiz-batch';
 import {changeStudentAccess} from './student-access';
 import {resetAllStudentPasswords} from './student-password-reset';
 import {StudentSessionError} from './student-session';
@@ -48,15 +49,15 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
  headers['Access-Control-Allow-Headers']='Authorization,Content-Type';headers['Access-Control-Allow-Methods']='POST,OPTIONS';
  const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers});
  if(req.method==='OPTIONS')return new Response(null,{status:204,headers});
- if(new URL(req.url).pathname==='/health')return json({ok:true,service:'wooriban-api',apiVersion:2,configured:!!env.FIREBASE_SERVICE_ACCOUNT&&!!env.STUDENT_PIN_PEPPER,features:{history:true,push:clientPushConfig(env).enabled,examPhotos:true,examCatalog:1,studentManagement:1,studentSelfPassword:1,pinView:1,shopPointModes:1,classManagement:1}});
+ if(new URL(req.url).pathname==='/health')return json({ok:true,service:'wooriban-api',apiVersion:2,configured:!!env.FIREBASE_SERVICE_ACCOUNT&&!!env.STUDENT_PIN_PEPPER,features:{history:true,push:clientPushConfig(env).enabled,examPhotos:true,examCatalog:1,studentManagement:1,studentSelfPassword:1,pinView:1,shopPointModes:1,classManagement:1,quizBatch:1}});
  let stage='request';
  try{
   if(req.method!=='POST')throw new HttpError(405,'POST required');
-  const route=new URL(req.url).pathname;if(!['/portal','/studentLogin','/studentLoginOptions','/pushDevice','/studentPassword','/studentPasswordSelf','/studentPin','/studentPasswordReset'].includes(route))throw new HttpError(404,'Not found');
+  const route=new URL(req.url).pathname;if(!['/portal','/studentLogin','/studentLoginOptions','/pushDevice','/studentPassword','/studentPasswordSelf','/studentPin','/studentPasswordReset','/quizBatch'].includes(route))throw new HttpError(404,'Not found');
   // Bound streamed bodies too, even when Content-Length is missing or false.
   const reader=req.body?.getReader();let size=0;const chunks:Uint8Array[]=[];
-  const bodyLimit=route==='/portal'?440*1024:65536;
-  if(reader)while(true){const part=await reader.read();if(part.done)break;size+=part.value.length;if(size>bodyLimit){await reader.cancel();throw new HttpError(413,'입력이 너무 큽니다. 사진 크기를 줄인 뒤 다시 시도해 주세요.');}chunks.push(part.value);}
+  const bodyLimit=route==='/quizBatch'?600*1024:route==='/portal'?440*1024:65536;
+  if(reader)while(true){const part=await reader.read();if(part.done)break;size+=part.value.length;if(size>bodyLimit){await reader.cancel();throw new HttpError(413,route==='/quizBatch'?'문제 데이터가 너무 큽니다. 파일을 나누어 다시 올려 주세요.':'입력이 너무 큽니다. 사진 크기를 줄인 뒤 다시 시도해 주세요.');}chunks.push(part.value);}
   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
   let data:any;try{data=JSON.parse(new TextDecoder().decode(bytes));}catch{throw new HttpError(400,'요청 입력을 확인하세요.');}if(!data||typeof data!=='object'||Array.isArray(data))throw new HttpError(400,'요청 입력을 확인하세요.');if(data.classId!==env.CLASS_ID)throw new HttpError(403,'학급 접근 권한이 없습니다.');
   const sa=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT) as ServiceAccount;if(sa.project_id!==env.FIREBASE_PROJECT_ID)throw Error('Server project mismatch');
@@ -101,6 +102,10 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
   if(route==='/studentPassword'){
    stage='studentPassword';
    await changeStudentPassword(repository,uid,data.p,data.key,env.STUDENT_PIN_PEPPER);return json({ok:true});
+  }
+  if(route==='/quizBatch'){
+   stage='quizBatch';
+   await submitQuizBatch(repository,uid,data.p,data.key);return json({ok:true});
   }
   if(route==='/studentPasswordReset'){
    stage='studentPasswordReset';
@@ -154,6 +159,7 @@ export default {async fetch(req:Request,env:Env):Promise<Response>{
   const pushEnabled=clientPushConfig(env).enabled;
   stage='command';
   const options:ExecuteOptions=pushEnabled?{extraPaths:[pushControlPath(env.CLASS_ID)],plan:async({before,after,docs,now,writeCapacity})=>preparePushWrites(store,env.CLASS_ID,new Set(before.inbox.map(n=>n.id)),after,docs.get(pushControlPath(env.CLASS_ID))||null,now,writeCapacity)}:{};
+  if(action==='quizBatch')throw new HttpError(400,'문제 일괄 등록은 전용 파일 업로드 화면을 이용하세요.');
   if(action==='memberPassword'||action==='memberPasswordSelf'||action==='memberPasswordsReset'||action==='memberAccess')throw new HttpError(400,'비밀번호 변경은 전용 입력 화면을 이용하세요.');
   if(action==='member')await changeStudentAccess(repository,uid,p,key,Date.now(),options);
   else if(action==='memberDelete'||action==='memberRestore')await changeStudentMembership(repository,uid,action,p,key,Date.now(),options);
