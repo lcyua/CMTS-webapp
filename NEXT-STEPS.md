@@ -1,13 +1,17 @@
 ## 일일문제 Excel 200문제 일괄 승인
 
-**구현·검증 완료 / 새 서버·Hosting 배포 진행 중**
+**새 서버 배포·공개 검사 완료 / 최신 Hosting ZIP PC 실행 대기**
 
 - 교사 문제풀이와 설정의 일일 문제 편집에 Excel(.xlsx)/CSV 파일 선택, 200문제 전체 날짜·보기·정답·해설 미리보기, ‘전체 N문제 승인·저장’을 추가했습니다. Excel/CSV 템플릿과 기존 한 문제 초안 불러오기도 유지합니다. 첫 번째 시트만 읽고 수식 셀·201문제·잘못된 머리글은 거부합니다.
 - 날짜 빈칸은 선택한 시작일부터 하루 한 문제씩 배치하고 명시한 날짜는 유지합니다. 한 행이라도 잘못됐거나 기존 활성 문제·제출 기록 날짜와 겹치면 전체를 저장하지 않습니다. 승인 후에는 각 출제 날짜에 학생에게 표시합니다.
 - 교사 전용 /quizBatch가 최대 200문제와 영수증/감사/집계를 한 commit으로 저장합니다. 행별 개별 저장 요청을 반복하지 않으며, 날짜 IN30 묶음으로 기본 14쿼리입니다. 정규화 내용512KiB/전송600KiB 이하, 같은 요청 재시도·자정 이후 영수증 확인·동시 승인 중복을 방어합니다.
 - 검증 **348/348** 단위·합성 HTTP, TypeScript·운영 빌드·Worker strict·Functions 빌드 통과. 실제 Firestore Emulator **14/14**, 합성 문서 **1,570개** 삭제·재확인, productionAccess:false입니다. 실제 Chromium의 합성 Excel200 업로드·오류행 차단·일괄 승인·날짜 충돌·기존 단일 초안·학생 정답/미래 문제 비공개 **7개 흐름** 통과,390px overflow없음·JS error0입니다.
 - 일반 XLSX의 Content Types 기본 bin MIME 선언을 매크로로 오인하지 않도록 실제 매크로 파트/Override만 검사했습니다. Node/브라우저의 SheetJS 모듈 형식 차이도 처리하여 다운로드 템플릿과 실제200행 Excel 읽기를 확인했습니다.
-- 운영 학생정보/PIN/원본 문제은행을 조회하거나 실제 문제를 승인하지 않았습니다. 기존 계정·포인트·청소·임원 기능도 포함합니다. 상세: [문제은행](docs/QUIZ-BANK.md). 배포 서버/Hosting 버전과 새 ZIP은 후속 기록합니다.
+- 소스 `2df3d64d1eeddbcd3c75b2eb4fd4dcdc7a215f3d`, Worker `079528fb-a814-4e54-95e9-c23944176081`, 시작1ms입니다. `--keep-vars`로 기존 비밀값·푸시·cron을 유지했습니다. 공개 검사 **10/10**, health configured=true·quizBatch=1·기존 기능 유지, 익명 quizBatch/전체초기화/개별변경/PIN/state401·외부Origin403·preflight204·no-store를 확인했습니다.
+- 최신 `wooriban-quiz-batch-200.zip`: 339700바이트·17파일, SHA-256 `4bd34b0d5655453ed8048a2813bb3a665b702a5131382dd4291ecdfc674f9926`, main `index-8xRGWF4y.js`입니다. 파일 해시·새 서버 확인 후 고정 프로젝트 Hosting만 배포하며 이전 모든 기능도 포함합니다.
+- [비공개 Drive ZIP](https://drive.google.com/file/d/1U9p4LRST-rPPXkpUahZ8r-AdDVjDwkiK/view?usp=drivesdk) 저장 뒤 크기·SHA-256 일치, owner sh191412@gmail.com 한 명·shared=false를 확인했습니다. 실제 학생정보·원본 문제은행·PIN 전달 파일·서버 키·Functions는 ZIP에 없습니다.
+- Firebase CLI 승인 계정이 없어 PC에서 `deploy-windows.cmd` 또는 `bash deploy-mac-linux.sh` 실행이 필요합니다. 현재 운영 Hosting은 여전히 `index-pr6mPPnL.js`여서 새 학급 관리·일괄 문제 화면은 미반영입니다. 최신 ZIP 하나가 이전 청소/임원/PIN/상점 수정까지 모두 포함합니다. 사용자 배포 완료와 새 파일 반영 확인 후 완료 기록합니다.
+- 운영 학생정보/PIN/원본 문제은행을 조회하거나 실제 문제를 승인하지 않았습니다. 상세: [문제은행](docs/QUIZ-BANK.md).
 
 ## 2026-12-15 청소 다중 배정·임원 보상·전체 PIN 초기화
 
